@@ -45,6 +45,7 @@ import qualified Data.Text.Normalize as Normalize
 import Data.List (uncons)
 
 data StringContext = TextString
+                   | TitleMetaString
                    | URLString
                    | CodeString
                    deriving (Eq)
@@ -63,10 +64,11 @@ stringToLaTeX context zs = do
  where
   go :: WriterOptions -> StringContext -> Char -> String -> String
   go opts ctx x xs   =
-    let ligatures = isEnabled Ext_smart opts && ctx == TextString
+    let isText = ctx == TextString || ctx == TitleMetaString
+        ligatures = isEnabled Ext_smart opts && isText
         isUrl = ctx == URLString
         mbAccentCmd =
-          if writerPreferAscii opts && ctx == TextString
+          if writerPreferAscii opts && isText
              then uncons xs >>= \(c,_) -> lookupAccent c
              else Nothing
         emits s =
@@ -82,10 +84,10 @@ stringToLaTeX context zs = do
         emitcseq cs =
           case xs of
             c:_ | isLetter c
-                , ctx == TextString
+                , isText
                              -> cs <> " " <> xs
                 | isSpace c  -> cs <> "{}" <> xs
-                | ctx == TextString
+                | isText
                              -> cs <> xs
             _ -> cs <> "{}" <> xs
         emitquote cs =
@@ -139,6 +141,8 @@ stringToLaTeX context zs = do
          '\160' -> emits "~"
          '\x00AD' -> emits "\\-"  -- shy hyphen
          '\x200B' -> emits "\\hspace{0pt}"  -- zero-width space
+         -- Brace literal title-meta commas (#10501), not generated \, (#12302).
+         ',' | ctx == TitleMetaString -> emits "{,}"
          '\x202F' -> emits "\\,"
          '\x2026' | ligatures -> emitcseq "\\ldots"
          '\x2018' | ligatures -> emitquote "`"

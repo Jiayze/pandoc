@@ -1,7 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Tests.Writers.LaTeX (tests) where
 
-import Data.Text (pack, unpack)
+import Control.Monad.Identity (runIdentity)
+import Data.Text (Text, pack, unpack)
 import Test.Tasty
 import Test.Tasty.HUnit (HasCallStack)
 import Tests.Helpers
@@ -18,18 +19,16 @@ latexListing = latexWithOpts def{ writerHighlightMethod = IdiomaticHighlighting 
 latexWithOpts :: (ToPandoc a) => WriterOptions -> a -> String
 latexWithOpts opts = unpack . purely (writeLaTeX opts) . toPandoc
 
-latexMetadata :: String -> String
-latexMetadata = unpack . purely render . pack
- where
-  render input = do
-    result <- runWithDefaultPartials $
-      compileTemplate "metadata.latex"
-        "pdftitle={$title-meta$}\nsubtitle-meta={$subtitle-meta$}\n"
-    case result of
-      Left err -> error ("Could not compile test template: " <> err)
-      Right tmpl -> do
-        doc' <- readMarkdown def{readerExtensions = pandocExtensions} input
-        writeLaTeX def{writerTemplate = Just tmpl} doc'
+titleMetaTemplate :: Template Text
+titleMetaTemplate =
+  case runIdentity (compileTemplate [] "pdftitle={$title-meta$}\n") of
+    Left e -> error $ "Could not compile title-meta template: " ++ e
+    Right tmpl -> tmpl
+
+latexTitleMeta :: WriterOptions -> Inlines -> String
+latexTitleMeta opts title =
+  latexWithOpts opts{ writerTemplate = Just titleMetaTemplate }
+    (setTitle title $ doc mempty)
 
 beamerWithOpts :: (ToPandoc a) => WriterOptions -> a -> String
 beamerWithOpts opts = unpack . purely (writeBeamer opts) . toPandoc
@@ -60,21 +59,29 @@ tests = [ testGroup "code blocks"
           , test latexListing "no identifier" $ codeBlock "hi" =?>
             ("\\begin{lstlisting}\nhi\n\\end{lstlisting}" :: String)
           ]
-        , testGroup "PDF metadata"
-          [ test latexMetadata "thin space and ordinary comma in title" $
-            unlines [ "---"
-                    , "title: \"Pourquoi\x202f?, ordinary comma\""
-                    , "---", "", "Text." ] =?>
-            unlines [ "pdftitle={Pourquoi\\,?{,} ordinary comma}"
-                    , "subtitle-meta={}" ]
-          , test latexMetadata "literal backslash and subtitle" $
-            unlines [ "---"
-                    , "title: 'Literal \\\\, ordinary comma'"
-                    , "subtitle: 'Subtitle\x202f?, ordinary comma'"
-                    , "---", "", "Text." ] =?>
-            unlines [ "pdftitle={Literal \\textbackslash{,} ordinary comma}"
-                    , "subtitle-meta={Subtitle\\,?, ordinary comma}" ]
-          ]
+        , let opts = def{ writerExtensions = getDefaultExtensions "latex" }
+              title :: String -> (Inlines, String) -> TestTree
+              title = test (latexTitleMeta opts)
+          in testGroup "title-meta"
+            [ title "narrow no-break space and comma" $
+                str "Pourquoi\x202f?, ordinary comma" =?>
+                "pdftitle={Pourquoi\\,?{,} ordinary comma}"
+            , title "narrow no-break space before comma" $
+                str "\x202f," =?> "pdftitle={\\,{,}}"
+            , title "comma before narrow no-break space" $
+                str "a,\x202f" =?> "pdftitle={a{,}\\,}"
+            , title "consecutive narrow no-break spaces" $
+                str "\x202f\x202f" =?> "pdftitle={\\,\\,}"
+            , title "literal backslash and comma" $
+                str "\\," =?> "pdftitle={\\textbackslash{,}}"
+            , title "adjacent smart quotes" $
+                doubleQuoted (singleQuoted (str "a")) =?>
+                "pdftitle={``\\,`a'\\,''}"
+            , test (latexTitleMeta opts{ writerPreferAscii = True })
+                "ASCII title text escaping" $
+                str "café, \\a" =?>
+                ("pdftitle={caf\\'{e}{,} \\textbackslash a}" :: String)
+            ]
         , testGroup "definition lists"
           [ "with internal link" =: definitionList [(link "#go" "" (str "testing"),
              [plain (text "hi there")])] =?>
