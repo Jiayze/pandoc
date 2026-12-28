@@ -45,7 +45,7 @@ import qualified Data.Text.Normalize as Normalize
 import Data.List (uncons)
 
 data StringContext = TextString
-                   | TitleMetaString
+                   | TitleMetaString -- TextString with braced literal commas
                    | URLString
                    | CodeString
                    deriving (Eq)
@@ -135,14 +135,14 @@ stringToLaTeX context zs = do
          '|'  -> emitcseq "\\textbar"
          '<'  -> emitcseq "\\textless"
          '>'  -> emitcseq "\\textgreater"
+         -- Brace literal title-meta commas (#10501), not generated \, (#12302).
+         ',' | ctx == TitleMetaString -> emits "{,}"
          '['  -> emits "{[}"  -- to avoid interpretation as
          ']'  -> emits "{]}"  -- optional arguments
          '\'' -> emitcseq "\\textquotesingle"
          '\160' -> emits "~"
          '\x00AD' -> emits "\\-"  -- shy hyphen
          '\x200B' -> emits "\\hspace{0pt}"  -- zero-width space
-         -- Brace literal title-meta commas (#10501), not generated \, (#12302).
-         ',' | ctx == TitleMetaString -> emits "{,}"
          '\x202F' -> emits "\\,"
          '\x2026' | ligatures -> emitcseq "\\ldots"
          '\x2018' | ligatures -> emitquote "`"

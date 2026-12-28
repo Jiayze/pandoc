@@ -21,7 +21,7 @@ latexWithOpts opts = unpack . purely (writeLaTeX opts) . toPandoc
 
 titleMetaTemplate :: Template Text
 titleMetaTemplate =
-  case runIdentity (compileTemplate [] "pdftitle={$title-meta$}\n") of
+  case runIdentity (compileTemplate [] "$title-meta$\n") of
     Left e -> error $ "Could not compile title-meta template: " ++ e
     Right tmpl -> tmpl
 
@@ -60,27 +60,21 @@ tests = [ testGroup "code blocks"
             ("\\begin{lstlisting}\nhi\n\\end{lstlisting}" :: String)
           ]
         , let opts = def{ writerExtensions = getDefaultExtensions "latex" }
-              title :: String -> (Inlines, String) -> TestTree
+              title :: HasCallStack => String -> (Inlines, String) -> TestTree
               title = test (latexTitleMeta opts)
           in testGroup "title-meta"
-            [ title "narrow no-break space and comma" $
-                str "Pourquoi\x202f?, ordinary comma" =?>
-                "pdftitle={Pourquoi\\,?{,} ordinary comma}"
-            , title "narrow no-break space before comma" $
-                str "\x202f," =?> "pdftitle={\\,{,}}"
-            , title "comma before narrow no-break space" $
-                str "a,\x202f" =?> "pdftitle={a{,}\\,}"
-            , title "consecutive narrow no-break spaces" $
-                str "\x202f\x202f" =?> "pdftitle={\\,\\,}"
+            [ title "narrow no-break spaces and commas" $
+                str "Pourquoi\x202f?, ordinary comma \x202f,\x202f\x202f" =?>
+                "Pourquoi\\,?{,} ordinary comma \\,{,}\\,\\,"
             , title "literal backslash and comma" $
-                str "\\," =?> "pdftitle={\\textbackslash{,}}"
+                str "\\," =?> "\\textbackslash{,}"
             , title "adjacent smart quotes" $
                 doubleQuoted (singleQuoted (str "a")) =?>
-                "pdftitle={``\\,`a'\\,''}"
+                "``\\,`a'\\,''"
             , test (latexTitleMeta opts{ writerPreferAscii = True })
                 "ASCII title text escaping" $
                 str "café, \\a" =?>
-                ("pdftitle={caf\\'{e}{,} \\textbackslash a}" :: String)
+                ("caf\\'{e}{,} \\textbackslash a" :: String)
             ]
         , testGroup "definition lists"
           [ "with internal link" =: definitionList [(link "#go" "" (str "testing"),
