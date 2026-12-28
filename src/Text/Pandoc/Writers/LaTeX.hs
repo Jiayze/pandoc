@@ -64,7 +64,7 @@ import Text.Pandoc.Writers.LaTeX.Table (tableToLaTeX)
 import Text.Pandoc.Writers.LaTeX.Citation (citationsToNatbib,
                                            citationsToBiblatex)
 import Text.Pandoc.Writers.LaTeX.Types (LW, WriterState (..), startingState,
-                                        PdfStandard (..))
+                                        PdfStandard (..), HeadingAnchorMode(..))
 import Text.Pandoc.Writers.LaTeX.Lang (toBabel)
 import Text.Pandoc.Writers.LaTeX.Util (stringToLaTeX, StringContext(..),
                                        toLabel, inCmd, withExternalNotes,
@@ -665,9 +665,10 @@ blockToLaTeX HorizontalRule =
             return
   "\\begin{center}\\rule{0.5\\linewidth}{0.5pt}\\end{center}"
 blockToLaTeX (Header level (id',classes,_) lst) = do
+  oldInHeading <- gets stInHeading
   modify $ \s -> s{stInHeading = True}
   hdr <- sectionHeader classes id' level lst
-  modify $ \s -> s{stInHeading = False}
+  modify $ \s -> s{stInHeading = oldInHeading}
   return hdr
 blockToLaTeX (Table attr blkCapt specs thead tbodies tfoot) =
   tableToLaTeX inlineListToLaTeX blockListToLaTeX
@@ -804,7 +805,32 @@ sectionHeader :: PandocMonad m
 sectionHeader classes ident level lst = do
   let unnumbered = "unnumbered" `elem` classes
   let unlisted = "unlisted" `elem` classes
+  book <- gets stHasChapters
+  opts <- gets stOptions
+  let topLevelDivision =
+        if book && writerTopLevelDivision opts == TopLevelDefault
+           then TopLevelChapter
+           else writerTopLevelDivision opts
+  beamer <- gets stBeamer
+  let level' = if beamer &&
+                  topLevelDivision `elem` [TopLevelPart, TopLevelChapter]
+               -- beamer has parts but no chapters
+               then if level == 1 then -1 else level - 1
+               else case topLevelDivision of
+                      TopLevelPart    -> level - 2
+                      TopLevelChapter -> level - 1
+                      TopLevelSection -> level
+                      TopLevelDefault -> level
+  -- Only the primary title render supplies aliases.  Optional and TOC
+  -- text can render the same inlines again and must not collect them.
+  oldAnchorMode <- gets stHeadingAnchorMode
+  modify $ \st -> st{ stHeadingAnchorMode =
+    if beamer then NoHeadingAliases
+    else if level' > 5 then NonSectionHeading
+    else CollectHeadingAliases [] }
   txt <- inlineListToLaTeX lst
+  anchorMode <- gets stHeadingAnchorMode
+  modify $ \st -> st{ stHeadingAnchorMode = NoHeadingAliases }
   plain <- stringToLaTeX TextString $ stringifyInlines lst
   let removeInvalidInline (Note _)             = []
       removeInvalidInline (Span (id', _, _) _) | not (T.null id') = []
@@ -823,21 +849,6 @@ sectionHeader classes ident level lst = do
                     else braces (text "\\texorpdfstring"
                          <> braces txt
                          <> braces (literal plain))
-  book <- gets stHasChapters
-  opts <- gets stOptions
-  let topLevelDivision = if book && writerTopLevelDivision opts == TopLevelDefault
-                         then TopLevelChapter
-                         else writerTopLevelDivision opts
-  beamer <- gets stBeamer
-  let level' = if beamer &&
-                  topLevelDivision `elem` [TopLevelPart, TopLevelChapter]
-               -- beamer has parts but no chapters
-               then if level == 1 then -1 else level - 1
-               else case topLevelDivision of
-                      TopLevelPart    -> level - 2
-                      TopLevelChapter -> level - 1
-                      TopLevelSection -> level
-                      TopLevelDefault -> level
   let sectionType = case level' of
                           -1 -> "part"
                           0  -> "chapter"
@@ -854,23 +865,15 @@ sectionHeader classes ident level lst = do
                   -- see http://tex.stackexchange.com/questions/169830/
                   else empty
   lab <- labelFor ident
-  -- LaTeX links use labels, but the protected hypertargets in moving
-  -- heading arguments cannot supply them (#9209).  Add span aliases at the
-  -- heading's own destination, outside the title (#12294).
-  let headingInline (Note _) = Str ""
-      headingInline Image{} = Str ""
-      headingInline (Cite _ ils) =
-        case writerCiteMethod opts of
-          Natbib   -> Str ""
-          Biblatex -> Str ""
-          _        -> Span ("",[],[]) ils
-      headingInline x = x
-      spanIds = nubOrd $ query (\case
-        Span (ident',_,_) _ | not (T.null ident') && ident' /= ident -> [ident']
-        _ -> []) (walk headingInline lst)
-  spanLabels <- if beamer || level' > 5
-                   then pure empty
-                   else mconcat <$> mapM labelFor spanIds
+  -- Links use the normalized label, not the named target in the moving
+  -- title.  Place aliases alongside the heading label (#12294).
+  aliases <- case anchorMode of
+    CollectHeadingAliases refs -> do
+      headingRef <- toLabel ident
+      return $ mconcat
+        [ text "\\label" <> braces (literal ref)
+        | ref <- nubOrd (reverse refs), ref /= headingRef ]
+    _ -> return empty
   let star = if unnumbered then text "*" else empty
   let title = star <> optional <> contents
   tocEntry <- if unnumbered && not unlisted
@@ -881,10 +884,11 @@ sectionHeader classes ident level lst = do
                             braces (text sectionType) <>
                             braces txtNoLinksNoNotes
                  else pure empty
+  modify $ \st -> st{ stHeadingAnchorMode = oldAnchorMode }
   return $ if level' > 5
               then txt
               else prefix
-                   $$ text ('\\':sectionType) <> title <> lab <> spanLabels
+                   $$ text ('\\':sectionType) <> title <> lab <> aliases
                    $$ tocEntry
 
 -- | Convert list of inline elements to LaTeX.
@@ -1243,8 +1247,11 @@ inlineToLaTeX (Note contents) = do
   setEmptyLine False
   modify (\s -> s{stInNote = True })
   numNotesBefore <- gets (length . stNotes)
+  oldAnchorMode <- gets stHeadingAnchorMode
+  modify $ \st -> st{ stHeadingAnchorMode = NoHeadingAliases }
   contents' <- withExternalNotes $ blockListToLaTeX contents
-  modify (\s -> s {stInNote = False })
+  modify (\s -> s { stInNote = False
+                   , stHeadingAnchorMode = oldAnchorMode })
   let optnl = case reverse contents of
                    (CodeBlock _ _ : _) -> cr
                    _                   -> empty
