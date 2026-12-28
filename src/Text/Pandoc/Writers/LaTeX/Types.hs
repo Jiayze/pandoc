@@ -1,7 +1,6 @@
 module Text.Pandoc.Writers.LaTeX.Types
   ( LW
   , WriterState (..)
-  , HeadingAnchorMode (..)
   , startingState
   , PdfStandard (..)
   ) where
@@ -19,12 +18,6 @@ import Citeproc.Types (Lang)
 -- instance of PandocMonad.
 type LW m = StateT WriterState m
 
--- | Scope of anchor handling during the primary heading render.
-data HeadingAnchorMode
-  = NoHeadingAliases
-  | CollectHeadingAliases [Text]
-  | NonSectionHeading
-
 data WriterState =
   WriterState
   { stInNote        :: Bool          -- ^ true if we're in a note
@@ -33,7 +26,7 @@ data WriterState =
                                      --   we need to store footnotes
   , stInMinipage    :: Bool          -- ^ true if in minipage
   , stInHeading     :: Bool          -- ^ true if in a section heading
-  , stHeadingAnchorMode :: HeadingAnchorMode
+  , stHeadingLabels :: Maybe [Text]  -- ^ labels collected from heading inlines
   , stInItem        :: Bool          -- ^ true if in \item[..]
   , stInFigure      :: Bool          -- ^ true if in figure environment
   , stInCite        :: Bool          -- ^ true if in a Cite
@@ -80,7 +73,7 @@ startingState options =
   , stInQuote = False
   , stExternalNotes = False
   , stInHeading = False
-  , stHeadingAnchorMode = NoHeadingAliases
+  , stHeadingLabels = Nothing
   , stInMinipage = False
   , stInItem = False
   , stInFigure = False

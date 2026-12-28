@@ -27,8 +27,7 @@ import Control.Applicative ((<|>))
 import Control.Monad (when)
 import Text.Pandoc.Class (PandocMonad, toLang)
 import Text.Pandoc.Options (WriterOptions(..), isEnabled)
-import Text.Pandoc.Writers.LaTeX.Types (LW, WriterState(..),
-                                       HeadingAnchorMode(..))
+import Text.Pandoc.Writers.LaTeX.Types (LW, WriterState(..))
 import Text.Pandoc.Writers.LaTeX.Lang (toBabel)
 import Text.Pandoc.Writers.LaTeX.Notes (notesToLaTeX)
 import Text.Pandoc.Highlighting (toListingsLanguage)
@@ -266,21 +265,19 @@ hypertarget :: PandocMonad m => Text -> LW m (Doc Text)
 hypertarget "" = return mempty
 hypertarget ident = do
   inHeading <- gets stInHeading
-  mode <- gets stHeadingAnchorMode
-  case mode of
-    NonSectionHeading -> ordinaryTarget
-    _ | inHeading -> do -- keep the moving-title protection from #9209
+  headingLabels <- gets stHeadingLabels
+  case headingLabels of
+    Just refs -> do
       ref <- toLabel ident
-      case mode of
-        CollectHeadingAliases refs -> modify $ \st ->
-          st{ stHeadingAnchorMode = CollectHeadingAliases (ref : refs) }
-        _ -> return ()
-      return $ text "\\protect\\hypertarget" <> braces (literal ref) <> "{}"
-    _ -> ordinaryTarget
- where
-  ordinaryTarget = do
-    label <- labelFor ident
-    return $ text "\\protect\\phantomsection" <> label
+      modify $ \st -> st{ stHeadingLabels = Just (ref : refs) }
+      return empty
+    Nothing
+      | inHeading -> do -- see #9209
+        ref <- literal <$> toLabel ident
+        return $ text "\\protect\\hypertarget" <> braces ref <> "{}"
+      | otherwise -> do
+        label <- labelFor ident
+        return $ text "\\protect\\phantomsection" <> label
 
 labelFor :: PandocMonad m => Text -> LW m (Doc Text)
 labelFor ""    = return empty

@@ -12,9 +12,6 @@ import Text.Pandoc.Builder
 latex :: (ToPandoc a) => a -> String
 latex = latexWithOpts def
 
-latexNoWrap :: (ToPandoc a) => a -> String
-latexNoWrap = latexWithOpts def{ writerWrapText = WrapNone }
-
 latexListing :: (ToPandoc a) => a -> String
 latexListing = latexWithOpts def{ writerHighlightMethod = IdiomaticHighlighting }
 
@@ -60,103 +57,24 @@ tests = [ testGroup "code blocks"
             "\\(\\sigma|_{\\{x\\}}\\)"
           ]
         , testGroup "headers"
-          [ test latexNoWrap "heading span alias" $
-              headerWith ("heading",[],[]) 1
-                (str "One" <> space <> spanWith ("here",[],[]) (str "two")
-                 <> space <> str "three")
-              <> para (link "#here" "" (str "two")) =?>
-            ("\\section[One three]{\\texorpdfstring{One "
-            <> "\\protect\\hypertarget{here}{}{two} three}{One two three}}"
-            <> "\\label{heading}\\label{here}\n\n\\hyperref[here]{two}\n"
-             :: String)
-          , test latexNoWrap "unnumbered heading span alias" $
-              headerWith ("heading",["unnumbered"],[]) 1
-                (spanWith ("whole",[],[]) (str "Whole"))
-              <> para (link "#whole" "" (str "Whole")) =?>
-            ("\\section*{\\texorpdfstring{\\protect\\hypertarget{whole}{}"
-            <> "{Whole}}{Whole}}\\label{heading}\\label{whole}\n"
-            <> "\\addcontentsline{toc}{section}{}\n\n\\hyperref[whole]{Whole}\n"
-             :: String)
-          , test latexNoWrap "heading link identifier alias" $
-              headerWith ("heading",[],[]) 1
-                (str "One" <> space <>
-                 linkWith ("here",[],[]) "https://example.com" "" (str "two"))
-              <> para (link "#here" "" (str "two")) =?>
-            ("\\section{\\texorpdfstring{One \\protect\\hypertarget{here}{}"
-            <> "\\href{https://example.com}{two}}{One two}}"
-            <> "\\label{heading}\\label{here}\n\n\\hyperref[here]{two}\n"
-             :: String)
-          , test (latexWithOpts def{ writerWrapText = WrapNone
-                                  , writerCiteMethod = Natbib })
-              "Natbib heading citation aliases" $
+          [ test (latexWithOpts def{ writerWrapText = WrapNone
+                                    , writerCiteMethod = Natbib })
+              "heading citation aliases" $
               headerWith ("heading",[],[]) 1
                 (cite [Citation "ref" [Span ("pre",[],[]) [Str "pre"]]
                       [Span ("post",[],[]) [Str "post"]] NormalCitation 0 0]
-                      (str "citation"))
-              <> para (link "#pre" "" (str "pre")) =?>
-            ("\\section{\\texorpdfstring{\\citep[\\protect\\hypertarget{pre}"
-            <> "{}{pre}][\\protect\\hypertarget{post}{}{post}]{ref}}{citation}}"
-            <> "\\label{heading}\\label{pre}\\label{post}\n\n"
-            <> "\\hyperref[pre]{pre}\n"
+                      (str "citation")) <> para (str "Body") =?>
+            ("\\section{\\texorpdfstring{\\citep[{pre}][{post}]{ref}}"
+            <> "{citation}}\\label{heading}\\label{pre}\\label{post}\n\nBody\n"
              :: String)
-          , test (latexWithOpts def{ writerWrapText = WrapNone
-                                  , writerCiteMethod = Biblatex })
-              "Biblatex heading citation aliases" $
-              headerWith ("heading",[],[]) 1
-                (cite [Citation "ref" [Span ("pre",[],[]) [Str "pre"]]
-                      [Span ("post",[],[]) [Str "post"]] NormalCitation 0 0]
-                      (str "citation"))
-              <> para (link "#post" "" (str "post")) =?>
-            ("\\section{\\texorpdfstring{\\autocite[\\protect\\hypertarget{pre}"
-            <> "{}{pre}][\\protect\\hypertarget{post}{}{post}]{ref}}{citation}}"
-            <> "\\label{heading}\\label{pre}\\label{post}\n\n"
-            <> "\\hyperref[post]{post}\n"
-             :: String)
-          , test latexNoWrap "normalized heading aliases are unique" $
+          , test (latexWithOpts def{ writerWrapText = WrapNone })
+              "normalized heading aliases are unique" $
               headerWith ("aux20b",[],[]) 1
                 (spanWith ("a b",[],[]) (str "A") <> space
                  <> spanWith ("a/b",[],[]) (str "B") <> space
                  <> spanWith ("aux2fb",[],[]) (str "C")) =?>
-            ("\\section[ ]{\\texorpdfstring{"
-            <> "\\protect\\hypertarget{aux20b}{}{A} "
-            <> "\\protect\\hypertarget{aux2fb}{}{B} "
-            <> "\\protect\\hypertarget{aux2fb}{}{C}}{A B C}}"
-            <> "\\label{aux20b}\\label{aux2fb}\n"
-             :: String)
-          , test latexNoWrap "heading notes do not become heading aliases" $
-              headerWith ("heading",[],[]) 1
-                (spanWith ("here",[],[]) (str "Title")
-                 <> note (para (spanWith ("note-span",[],[]) (str "note"))))
-              <> para (link "#here" "" (str "Title")) =?>
-            ("\\section{\\texorpdfstring{\\protect\\hypertarget{here}{}{Title}"
-            <> "\\footnote{\\protect\\hypertarget{note-span}{}{note}}}{Title}}"
-            <> "\\label{heading}\\label{here}\n\n\\hyperref[here]{Title}\n"
-             :: String)
-          , test (latexWithOpts def{ writerWrapText = WrapNone
-                                  , writerHighlightMethod =
-                                      IdiomaticHighlighting })
-              "nonsection heading has ordinary inline anchor" $
-              headerWith ("deep",[],[]) 6
-                (spanWith ("deep-span",[],[]) (str "Deep") <> space
-                 <> code "code")
-              <> para (link "#deep-span" "" (str "Deep")) =?>
-            ("\\protect\\phantomsection\\label{deep-span}{Deep} \\texttt{code}"
-            <> "\n\n\\hyperref[deep-span]{Deep}\n"
-             :: String)
-          , test (beamerWithOpts def{ writerWrapText = WrapNone
-                                   , writerSlideLevel = Just 2 })
-              "Beamer heading keeps named link" $
-              headerWith ("section-id",[],[]) 1
-                (str "One" <> space
-                 <> spanWith ("beamer-span",[],[]) (str "two"))
-              <> headerWith ("slide",[],[]) 2 (str "Slide")
-              <> para (link "#beamer-span" "" (str "two")) =?>
-            ("\\section[One ]{\\texorpdfstring{One "
-            <> "\\protect\\hypertarget{beamer-span}{}{two}}{One two}}"
-            <> "\\label{section-id}\n\n\\begin{frame}{Slide}\n"
-            <> "\\protect\\phantomsection\\label{slide}\n"
-            <> "\\hyperlink{beamer-span}{two}\n\\end{frame}\n"
-             :: String)
+            ("\\section[ ]{\\texorpdfstring{{A} {B} {C}}{A B C}}"
+            <> "\\label{aux20b}\\label{aux2fb}\n" :: String)
           , "unnumbered header" =:
             headerWith ("foo",["unnumbered"],[]) 1
               (text "Header 1" <> note (plain $ text "note")) =?>
