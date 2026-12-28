@@ -2,9 +2,9 @@
 {-# OPTIONS_GHC -fno-warn-name-shadowing #-}
 module Tests.Writers.Markdown (tests) where
 
-import Data.Text (pack, unpack)
+import Data.Text (Text, pack, unpack)
 import Test.Tasty
-import Test.Tasty.HUnit (HasCallStack)
+import Test.Tasty.HUnit (HasCallStack, testCase, (@?=))
 import Tests.Helpers
 import Text.Pandoc
 import Text.Pandoc.Arbitrary ()
@@ -22,6 +22,22 @@ markdownRoundtrip :: (ToPandoc a) => a -> Pandoc
 markdownRoundtrip =
   purely (readMarkdown def{readerExtensions = pandocExtensions})
     . pack . markdown
+
+htmlToMarkdown :: Text -> Text
+htmlToMarkdown = purely $ \input -> readHtml def input >>= writeMarkdown defopts
+
+htmlMarkdownRoundtrip :: Text -> Pandoc
+htmlMarkdownRoundtrip = purely $ \input -> do
+  parsed <- readMarkdown def{readerExtensions = pandocExtensions}
+                         (htmlToMarkdown input)
+  writeHtml5String def parsed >>= readHtml def
+
+continuedListHtml :: Text -> Text
+continuedListHtml start =
+  "<ol>\n<li>Sprawy<ol type=\"a\"><li>pierwszy</li><li>drugi</li></ol></li>\n" <>
+  "<li>Dalsze<ol type=\"a\"" <> start <> "><li>trzeci</li></ol></li>\n" <>
+  "</ol>\n<p>Top-level control</p>\n" <>
+  "<ol start=\"4\"><li>Top continuation</li></ol>\n"
 
 markdownWithOpts :: (ToPandoc a) => WriterOptions -> a -> String
 markdownWithOpts opts x = unpack . purely (writeMarkdown opts) $ toPandoc x
@@ -68,6 +84,29 @@ tests = [ "indented code after list"
               , para "Second" <>
                   orderedListWith (3, LowerAlpha, Period) [plain "third"]
               ]
+        , test htmlMarkdownRoundtrip "HTML roundtrip retains nested alphabetic start" $
+            continuedListHtml " start=\"3\"" =?>
+            orderedListWith (1, Decimal, DefaultDelim)
+              [ para "Sprawy" <>
+                  orderedListWith (1, LowerAlpha, DefaultDelim)
+                    [plain "pierwszy", plain "drugi"]
+              , para "Dalsze" <>
+                  orderedListWith (3, LowerAlpha, DefaultDelim) [plain "trzeci"]
+              ] <> para "Top-level control" <>
+              orderedListWith (4, Decimal, DefaultDelim) [plain "Top continuation"]
+        , testCase "HTML roundtrip leaves start-one sublists tight" $ do
+            let input = continuedListHtml ""
+            htmlToMarkdown input @?=
+              "1.  Sprawy\n    a.  pierwszy\n    b.  drugi\n2.  Dalsze\n    a.  trzeci\n\nTop-level control\n\n4.  Top continuation\n"
+            htmlMarkdownRoundtrip input @?= doc
+              (orderedListWith (1, Decimal, DefaultDelim)
+                [ plain "Sprawy" <>
+                    orderedListWith (1, LowerAlpha, DefaultDelim)
+                      [plain "pierwszy", plain "drugi"]
+                , plain "Dalsze" <>
+                    orderedListWith (1, LowerAlpha, DefaultDelim) [plain "trzeci"]
+                ] <> para "Top-level control" <>
+                orderedListWith (4, Decimal, DefaultDelim) [plain "Top continuation"])
         , "emph/strong with spaces (#10696)"
              =: emph (str "f" <> strong (space <> str "d" <> space)) <> str "l" =?>
              "*f **d*** l"
