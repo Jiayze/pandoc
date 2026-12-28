@@ -18,6 +18,19 @@ latexListing = latexWithOpts def{ writerHighlightMethod = IdiomaticHighlighting 
 latexWithOpts :: (ToPandoc a) => WriterOptions -> a -> String
 latexWithOpts opts = unpack . purely (writeLaTeX opts) . toPandoc
 
+latexMetadata :: String -> String
+latexMetadata = unpack . purely render . pack
+ where
+  render input = do
+    result <- runWithDefaultPartials $
+      compileTemplate "metadata.latex"
+        "pdftitle={$title-meta$}\nsubtitle-meta={$subtitle-meta$}\n"
+    case result of
+      Left err -> error ("Could not compile test template: " <> err)
+      Right tmpl -> do
+        doc' <- readMarkdown def{readerExtensions = pandocExtensions} input
+        writeLaTeX def{writerTemplate = Just tmpl} doc'
+
 beamerWithOpts :: (ToPandoc a) => WriterOptions -> a -> String
 beamerWithOpts opts = unpack . purely (writeBeamer opts) . toPandoc
 
@@ -46,6 +59,21 @@ tests = [ testGroup "code blocks"
             ("\\begin{lstlisting}[label=id]\nhi\n\\end{lstlisting}" :: String)
           , test latexListing "no identifier" $ codeBlock "hi" =?>
             ("\\begin{lstlisting}\nhi\n\\end{lstlisting}" :: String)
+          ]
+        , testGroup "PDF metadata"
+          [ test latexMetadata "thin space and ordinary comma in title" $
+            unlines [ "---"
+                    , "title: \"Pourquoi\x202f?, ordinary comma\""
+                    , "---", "", "Text." ] =?>
+            unlines [ "pdftitle={Pourquoi\\,?{,} ordinary comma}"
+                    , "subtitle-meta={}" ]
+          , test latexMetadata "literal backslash and subtitle" $
+            unlines [ "---"
+                    , "title: 'Literal \\\\, ordinary comma'"
+                    , "subtitle: 'Subtitle\x202f?, ordinary comma'"
+                    , "---", "", "Text." ] =?>
+            unlines [ "pdftitle={Literal \\textbackslash{,} ordinary comma}"
+                    , "subtitle-meta={Subtitle\\,?, ordinary comma}" ]
           ]
         , testGroup "definition lists"
           [ "with internal link" =: definitionList [(link "#go" "" (str "testing"),
