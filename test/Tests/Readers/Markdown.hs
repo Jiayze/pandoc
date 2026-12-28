@@ -638,7 +638,7 @@ tests = [ testGroup "math groups"
           , testCase "startnum disabled keeps existing nested restriction" $ do
               let parsed = purely (readMarkdown def{readerExtensions =
                     disableExtension Ext_startnum pandocExtensions})
-                    "- Parent\n\n  3. third\n"
+                    ("- Parent\n\n  3. third\n" :: Text)
               query (\b -> case b of
                 OrderedList (n, _, _) _ -> [n]
                 _ -> []) parsed @?= []
@@ -646,6 +646,7 @@ tests = [ testGroup "math groups"
               let starts = query (\b -> case b of
                     OrderedList (n, _, _) _ -> [n]
                     _ -> [])
+                  commonmark :: Text -> Pandoc
                   commonmark = purely (readCommonMark def)
               starts (commonmark "- Parent\n  3. third\n") @?= []
               starts (commonmark "- Parent\n\n  3. third\n") @?= [3]
