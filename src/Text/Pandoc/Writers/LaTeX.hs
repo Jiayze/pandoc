@@ -854,6 +854,23 @@ sectionHeader classes ident level lst = do
                   -- see http://tex.stackexchange.com/questions/169830/
                   else empty
   lab <- labelFor ident
+  -- LaTeX links use labels, but the protected hypertargets in moving
+  -- heading arguments cannot supply them (#9209).  Add span aliases at the
+  -- heading's own destination, outside the title (#12294).
+  let headingInline (Note _) = Str ""
+      headingInline Image{} = Str ""
+      headingInline (Cite _ ils) =
+        case writerCiteMethod opts of
+          Natbib   -> Str ""
+          Biblatex -> Str ""
+          _        -> Span ("",[],[]) ils
+      headingInline x = x
+      spanIds = nubOrd $ query (\case
+        Span (ident',_,_) _ | not (T.null ident') && ident' /= ident -> [ident']
+        _ -> []) (walk headingInline lst)
+  spanLabels <- if beamer || level' > 5
+                   then pure empty
+                   else mconcat <$> mapM labelFor spanIds
   let star = if unnumbered then text "*" else empty
   let title = star <> optional <> contents
   tocEntry <- if unnumbered && not unlisted
@@ -867,7 +884,7 @@ sectionHeader classes ident level lst = do
   return $ if level' > 5
               then txt
               else prefix
-                   $$ text ('\\':sectionType) <> title <> lab
+                   $$ text ('\\':sectionType) <> title <> lab <> spanLabels
                    $$ tocEntry
 
 -- | Convert list of inline elements to LaTeX.

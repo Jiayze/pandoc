@@ -1,9 +1,10 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Tests.Writers.LaTeX (tests) where
 
+import Data.List (isInfixOf, isPrefixOf, tails)
 import Data.Text (pack, unpack)
 import Test.Tasty
-import Test.Tasty.HUnit (HasCallStack)
+import Test.Tasty.HUnit (HasCallStack, assertBool, testCase, (@?=))
 import Tests.Helpers
 import Text.Pandoc
 import Text.Pandoc.Arbitrary ()
@@ -57,7 +58,67 @@ tests = [ testGroup "code blocks"
             "\\(\\sigma|_{\\{x\\}}\\)"
           ]
         , testGroup "headers"
-          [ "unnumbered header" =:
+          [ testCase "heading span has a label after the heading" $ do
+              let result = latex $
+                    headerWith ("heading",[],[]) 1
+                      (text "One" <> space <> spanWith ("here",[],[]) (text "two")
+                       <> space <> text "three")
+                    <> para (link "#here" "" (text "two"))
+              assertBool result ("\\section[" `isInfixOf` result)
+              assertBool result ("\\protect\\hypertarget{here}{}{two}" `isInfixOf` result)
+              assertBool result ("}\\label{heading}\\label{here}" `isInfixOf` result)
+              assertBool result ("\\hyperref[here]{two}" `isInfixOf` result)
+              length (filter (isPrefixOf "\\label{here}") (tails result)) @?= 1
+          , testCase "whole-span unnumbered heading has an alias" $ do
+              let result = latex $
+                    headerWith ("heading",["unnumbered"],[]) 1
+                      (spanWith ("whole",[],[]) (text "Whole"))
+                    <> para (link "#whole" "" (text "Whole"))
+              assertBool result ("\\section*{" `isInfixOf` result)
+              assertBool result ("}\\label{heading}\\label{whole}" `isInfixOf` result)
+              assertBool result ("\\hyperref[whole]{Whole}" `isInfixOf` result)
+              length (filter (isPrefixOf "\\label{whole}") (tails result)) @?= 1
+          , testCase "heading span aliases are unique within a heading" $ do
+              let result = latex $
+                    headerWith ("heading",[],[]) 1
+                      (emph (spanWith ("alias",[],[]) (text "A")) <> space
+                       <> spanWith ("alias",[],[]) (text "B") <> space
+                       <> spanWith ("heading",[],[]) (text "C"))
+              assertBool result ("}\\label{heading}\\label{alias}" `isInfixOf` result)
+              length (filter (isPrefixOf "\\label{alias}") (tails result)) @?= 1
+              length (filter (isPrefixOf "\\label{heading}") (tails result)) @?= 1
+          , testCase "only rendered heading spans become section aliases" $ do
+              let result = latex $
+                    headerWith ("heading",[],[]) 1
+                      (cite [Citation "ref" [Span ("citation-prefix",[],[]) [Str "prefix"]]
+                               [] NormalCitation 0 0]
+                         (spanWith ("visible",[],[]) (text "citation"))
+                       <> space <> note (para (spanWith ("note-span",[],[]) (text "note")))
+                       <> space <> image "image.png" ""
+                            (spanWith ("alt-span",[],[]) (text "alt")))
+              assertBool result ("}\\label{heading}\\label{visible}" `isInfixOf` result)
+              assertBool result (not ("\\label{citation-prefix}" `isInfixOf` result))
+              assertBool result (not ("\\label{note-span}" `isInfixOf` result))
+              assertBool result (not ("\\label{alt-span}" `isInfixOf` result))
+          , testCase "ordinary and nonsection span rendering is unchanged" $ do
+              let result = latex $
+                    headerWith ("heading",[],[]) 1 (text "Ordinary")
+                    <> para (spanWith ("paragraph",[],[]) (text "Span"))
+                    <> headerWith ("deep",[],[]) 6
+                         (spanWith ("deep-span",[],[]) (text "Deep"))
+              assertBool result ("\\section{Ordinary}\\label{heading}" `isInfixOf` result)
+              assertBool result ("\\protect\\phantomsection\\label{paragraph}{Span}" `isInfixOf` result)
+              assertBool result (not ("\\label{deep-span}" `isInfixOf` result))
+          , testCase "Beamer heading span keeps its named hyperlink" $ do
+              let result = beamerWithOpts def{ writerSlideLevel = Just 2 } $
+                    headerWith ("section-id",[],[]) 1
+                      (text "One" <> space <> spanWith ("beamer-span",[],[]) (text "two"))
+                    <> header 2 (text "Slide")
+                    <> para (link "#beamer-span" "" (text "two"))
+              assertBool result ("\\protect\\hypertarget{beamer-span}{}{two}" `isInfixOf` result)
+              assertBool result ("\\hyperlink{beamer-span}{two}" `isInfixOf` result)
+              assertBool result (not ("\\label{beamer-span}" `isInfixOf` result))
+          , "unnumbered header" =:
             headerWith ("foo",["unnumbered"],[]) 1
               (text "Header 1" <> note (plain $ text "note")) =?>
             "\\section*{\\texorpdfstring{Header 1\\footnote{note}}{Header 1}}\\label{foo}\n\\addcontentsline{toc}{section}{Header 1}\n"
