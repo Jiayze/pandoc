@@ -628,6 +628,16 @@ tests = [ testGroup "math groups"
                 _ -> []) parsed @?= []
               assertBool "bare marker retained" $
                 "3." `T.isInfixOf` stringify parsed
+          , "Setext heading takes precedence over non-one marker" =:
+              "- Parent\n\n  3. Heading\n  ----------\n" =?>
+              bulletList [para "Parent" <>
+                headerWith ("heading",[],[]) 2 "3. Heading"]
+          , "pipe table takes precedence over non-one marker" =:
+              ("- Parent\n\n  3. Heading | Other\n" <>
+               "  -----------|------\n  value      | item\n") =?>
+              bulletList [para "Parent" <>
+                simpleTable [plain "3. Heading", plain "Other"]
+                  [[plain "value", plain "item"]]]
           , "start-one compact sublist unchanged" =:
               "- Parent\n  1. first\n" =?>
               bulletList [plain "Parent" <>

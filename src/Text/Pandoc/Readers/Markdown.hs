@@ -519,7 +519,10 @@ parseBlocks :: PandocMonad m => MarkdownParser m (F Blocks)
 parseBlocks = mconcat <$!> manyTill block eof
 
 block :: PandocMonad m => MarkdownParser m (F Blocks)
-block = do
+block = blockWithBoundary False
+
+blockWithBoundary :: PandocMonad m => Bool -> MarkdownParser m (F Blocks)
+blockWithBoundary afterBlank = do
   inp <- getInput
   let (indented, firstChar) = lineStart inp
       onlyIf ok p = if ok then p else mzero
@@ -541,7 +544,8 @@ block = do
                , startingWith (== '|') lineBlock
                , startingWith (== '>') blockQuote
                , startingWith isHruleChar hrule
-               , startingWith isOrderedListStartChar orderedList
+               , startingWith isOrderedListStartChar
+                   (orderedListWithBoundary afterBlank)
                , definitionList
                , startingWith (== '[') noteBlock
                , startingWith (== '[') referenceKey
@@ -1050,9 +1054,6 @@ listItem fourSpaceRule start = try $ do
   exts <- getOption readerExtensions
   return $ B.fromList . taskListItemFromAscii exts . B.toList <$> contents
 
-orderedList :: PandocMonad m => MarkdownParser m (F Blocks)
-orderedList = orderedListWithBoundary False
-
 orderedListWithBoundary :: PandocMonad m
                         => Bool -> MarkdownParser m (F Blocks)
 orderedListWithBoundary afterBlank = try $ do
@@ -1145,7 +1146,8 @@ para = try $ do
               (start, style, _) <- orderedListStart Nothing
               guard (start /= 1 && style /= Example)
               notFollowedBy blankline
-            orderedListWithBoundary True
+            -- Keep the normal block priority (e.g. Setext headers/tables).
+            blockWithBoundary True
           return $ paragraph <> nested)
         <|> do
           (guardDisabled Ext_blank_before_blockquote
