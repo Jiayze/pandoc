@@ -64,7 +64,7 @@ import Text.Pandoc.Writers.LaTeX.Table (tableToLaTeX)
 import Text.Pandoc.Writers.LaTeX.Citation (citationsToNatbib,
                                            citationsToBiblatex)
 import Text.Pandoc.Writers.LaTeX.Types (LW, WriterState (..), startingState,
-                                        PdfStandard (..))
+                                        PdfStandard (..), HeadingLabels (..))
 import Text.Pandoc.Writers.LaTeX.Lang (toBabel)
 import Text.Pandoc.Writers.LaTeX.Util (stringToLaTeX, StringContext(..),
                                        toLabel, inCmd, withExternalNotes,
@@ -822,23 +822,38 @@ sectionHeader classes ident level lst = do
                       TopLevelDefault -> level
   oldHeadingLabels <- gets stHeadingLabels
   modify $ \st -> st{ stHeadingLabels =
-    if beamer || level' > 5 then Nothing else Just [] }
+    if beamer || level' > 5
+       then Nothing
+       else Just (CollectHeadingLabels []) }
   txt <- inlineListToLaTeX lst
   -- Only the primary render supplies aliases, not optional or TOC text.
-  headingLabels <- gets stHeadingLabels
+  headingLabels <- gets $ \st ->
+    case stHeadingLabels st of
+      Just (CollectHeadingLabels refs) -> reverse refs
+      _ -> []
+  when (not beamer && level' <= 5) $
+    modify $ \st -> st{ stHeadingLabels = Just SuppressHeadingLabels }
   plain <- stringToLaTeX TextString $ stringifyInlines lst
-  let removeInvalidInline (Note _)             = []
-      removeInvalidInline (Span (id', _, _) _) | not (T.null id') = []
-      removeInvalidInline Image{}            = []
-      removeInvalidInline x                    = [x]
+  let removeNotesAndImages (Note _) = []
+      removeNotesAndImages Image{}  = []
+      removeNotesAndImages x        = [x]
+  let removeInvalidInline (Span (id', _, _) _) | not (T.null id') = []
+      removeInvalidInline x = removeNotesAndImages x
   let lstNoNotes = foldr (mappend . (\x -> walkM removeInvalidInline x)) mempty lst
   -- footnotes in sections don't work (except for starred variants)
   -- unless you specify an optional argument:
   -- \section[mysec]{mysec\footnote{blah}}
-  optional <- if unnumbered || lstNoNotes == lst || null lstNoNotes
+  optional <- if unnumbered
                  then return empty
-                 else
-                   brackets <$> inlineListToLaTeX lstNoNotes
+                 else if lstNoNotes /= lst && not (null lstNoNotes)
+                   then brackets <$> inlineListToLaTeX lstNoNotes
+                   -- Named targets belong to the displayed title only.
+                   -- If no short title was needed before, preserve its
+                   -- visible text without repeating anchors or notes.
+                   else if null headingLabels
+                     then return empty
+                     else brackets . braces <$> inlineListToLaTeX
+                           (walk (concatMap removeNotesAndImages) lst)
   let contents = if render Nothing txt == plain
                     then braces txt
                     else braces (text "\\texorpdfstring"
@@ -864,7 +879,7 @@ sectionHeader classes ident level lst = do
   headingRef <- toLabel ident
   let lab = mconcat
         [ text "\\label" <> braces (literal ref)
-        | ref <- nubOrd (headingRef : reverse (fromMaybe [] headingLabels))
+        | ref <- nubOrd (headingRef : headingLabels)
         , not (T.null ref) ]
   let star = if unnumbered then text "*" else empty
   let title = star <> optional <> contents

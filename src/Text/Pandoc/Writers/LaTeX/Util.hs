@@ -27,7 +27,7 @@ import Control.Applicative ((<|>))
 import Control.Monad (when)
 import Text.Pandoc.Class (PandocMonad, toLang)
 import Text.Pandoc.Options (WriterOptions(..), isEnabled)
-import Text.Pandoc.Writers.LaTeX.Types (LW, WriterState(..))
+import Text.Pandoc.Writers.LaTeX.Types (LW, WriterState(..), HeadingLabels(..))
 import Text.Pandoc.Writers.LaTeX.Lang (toBabel)
 import Text.Pandoc.Writers.LaTeX.Notes (notesToLaTeX)
 import Text.Pandoc.Highlighting (toListingsLanguage)
@@ -267,10 +267,16 @@ hypertarget ident = do
   inHeading <- gets stInHeading
   headingLabels <- gets stHeadingLabels
   case headingLabels of
-    Just refs -> do
+    Just (CollectHeadingLabels refs) -> do
       ref <- toLabel ident
-      modify $ \st -> st{ stHeadingLabels = Just (ref : refs) }
-      return empty
+      if ref `elem` refs
+         then return empty
+         else do
+           modify $ \st -> st{ stHeadingLabels =
+                              Just (CollectHeadingLabels (ref : refs)) }
+           return $ text "\\protect\\hypertarget" <>
+                    braces (literal ref) <> "{}"
+    Just SuppressHeadingLabels -> return empty
     Nothing
       | inHeading -> do -- see #9209
         ref <- literal <$> toLabel ident

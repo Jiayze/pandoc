@@ -64,7 +64,9 @@ tests = [ testGroup "code blocks"
                 (cite [Citation "ref" [Span ("pre",[],[]) [Str "pre"]]
                       [Span ("post",[],[]) [Str "post"]] NormalCitation 0 0]
                       (str "citation")) <> para (str "Body") =?>
-            ("\\section{\\texorpdfstring{\\citep[{pre}][{post}]{ref}}"
+            ("\\section[{\\citep[{pre}][{post}]{ref}}]{\\texorpdfstring{"
+            <> "\\citep[\\protect\\hypertarget{pre}{}{pre}]"
+            <> "[\\protect\\hypertarget{post}{}{post}]{ref}}"
             <> "{citation}}\\label{heading}\\label{pre}\\label{post}\n\nBody\n"
              :: String)
           , test (latexWithOpts def{ writerWrapText = WrapNone })
@@ -73,7 +75,8 @@ tests = [ testGroup "code blocks"
                 (spanWith ("a b",[],[]) (str "A") <> space
                  <> spanWith ("a/b",[],[]) (str "B") <> space
                  <> spanWith ("aux2fb",[],[]) (str "C")) =?>
-            ("\\section[ ]{\\texorpdfstring{{A} {B} {C}}{A B C}}"
+            ("\\section[ ]{\\texorpdfstring{\\protect\\hypertarget{aux20b}{}{A} "
+            <> "\\protect\\hypertarget{aux2fb}{}{B} {C}}{A B C}}"
             <> "\\label{aux20b}\\label{aux2fb}\n" :: String)
           , "unnumbered header" =:
             headerWith ("foo",["unnumbered"],[]) 1
