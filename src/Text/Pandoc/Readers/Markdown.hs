@@ -1051,10 +1051,14 @@ listItem fourSpaceRule start = try $ do
   return $ B.fromList . taskListItemFromAscii exts . B.toList <$> contents
 
 orderedList :: PandocMonad m => MarkdownParser m (F Blocks)
-orderedList = try $ do
+orderedList = orderedListWithBoundary False
+
+orderedListWithBoundary :: PandocMonad m
+                        => Bool -> MarkdownParser m (F Blocks)
+orderedListWithBoundary afterBlank = try $ do
   (start, style, delim) <- lookAhead (orderedListStart Nothing)
   ctx <- stateParserContext <$> getState
-  when (ctx == ListItemState) $ guard (start == 1)
+  when (ctx == ListItemState) $ guard (start == 1 || afterBlank)
   unless (style `elem` [DefaultStyle, Decimal, Example] &&
           delim `elem` [DefaultDelim, Period]) $
     guardEnabled Ext_fancy_lists
@@ -1127,31 +1131,44 @@ para = try $ do
 
           _ -> constr inlns
 
+  let paragraph = figureOr B.para <$> result
   option (figureOr B.plain <$> result)
     $ try $ do
-            newline
-            (mempty <$ blanklines)
-              <|> (guardDisabled Ext_blank_before_blockquote
-                   <* lookAhead blockQuote)
-              <|> (guardEnabled Ext_backtick_code_blocks
-                   <* lookAhead codeBlockFenced)
-              <|> (guardDisabled Ext_blank_before_header
-                   <* lookAhead header)
-              <|> (guardEnabled Ext_lists_without_preceding_blankline
-                    -- Avoid creating a paragraph in a nested list.
-                    <* notFollowedBy' (inList <* listStart))
-              <|> do guardEnabled Ext_native_divs
-                     inHtmlBlock <- stateInHtmlBlock <$> getState
-                     case inHtmlBlock of
-                       Just "div" -> () <$
-                         lookAhead (htmlTag (~== TagClose ("div" :: Text)))
-                       _          -> mzero
-              <|> do guardEnabled Ext_fenced_divs
-                     divLevel <- stateFencedDivLevel <$> getState
-                     if divLevel > 0
-                        then lookAhead divFenceEnd
-                        else mzero
-            return $ figureOr B.para <$> result
+      newline
+      (do _ <- blanklines
+          nested <- option mempty $ try $ do
+            inList
+            guardEnabled Ext_startnum
+            -- A non-one marker can start a sublist after a real paragraph
+            -- break, but must have content on the same line.
+            lookAhead $ do
+              (start, style, _) <- orderedListStart Nothing
+              guard (start /= 1 && style /= Example)
+              notFollowedBy blankline
+            orderedListWithBoundary True
+          return $ paragraph <> nested)
+        <|> do
+          (guardDisabled Ext_blank_before_blockquote
+           <* lookAhead blockQuote)
+            <|> (guardEnabled Ext_backtick_code_blocks
+                 <* lookAhead codeBlockFenced)
+            <|> (guardDisabled Ext_blank_before_header
+                 <* lookAhead header)
+            <|> (guardEnabled Ext_lists_without_preceding_blankline
+                  -- Avoid creating a paragraph in a nested list.
+                  <* notFollowedBy' (inList <* listStart))
+            <|> do guardEnabled Ext_native_divs
+                   inHtmlBlock <- stateInHtmlBlock <$> getState
+                   case inHtmlBlock of
+                     Just "div" -> () <$
+                       lookAhead (htmlTag (~== TagClose ("div" :: Text)))
+                     _          -> mzero
+            <|> do guardEnabled Ext_fenced_divs
+                   divLevel <- stateFencedDivLevel <$> getState
+                   if divLevel > 0
+                      then lookAhead divFenceEnd
+                      else mzero
+          return paragraph
 
 plain :: PandocMonad m => MarkdownParser m (F Blocks)
 plain = fmap B.plain . trimInlinesF <$> inlines1

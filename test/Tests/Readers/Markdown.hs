@@ -15,11 +15,13 @@ module Tests.Readers.Markdown (tests) where
 import Data.Text (Text, unpack)
 import qualified Data.Text as T
 import Test.Tasty
-import Test.Tasty.HUnit (HasCallStack)
+import Test.Tasty.HUnit (HasCallStack, assertBool, testCase, (@?=))
 import Tests.Helpers
 import Text.Pandoc
 import Text.Pandoc.Arbitrary ()
 import Text.Pandoc.Builder
+import Text.Pandoc.Shared (stringify)
+import Text.Pandoc.Walk (query)
 
 markdown :: Text -> Pandoc
 markdown = purely $ readMarkdown def { readerExtensions =
@@ -595,6 +597,58 @@ tests = [ testGroup "math groups"
               bulletList [ plain "a"
                          , plain "b"
                          , plain "c" <> bulletList [plain "d"] ]
+          ]
+        , testGroup "nested ordered lists after blank lines"
+          [ "decimal continuation" =:
+              "- Parent\n\n  3. third\n" =?>
+              bulletList [para "Parent" <>
+                orderedListWith (3, Decimal, Period) [plain "third"]]
+          , "alphabetic continuation" =:
+              "- Parent\n\n  c. third\n" =?>
+              bulletList [para "Parent" <>
+                orderedListWith (3, LowerAlpha, Period) [plain "third"]]
+          , "roman continuation" =:
+              "- Parent\n\n  iii. third\n" =?>
+              bulletList [para "Parent" <>
+                orderedListWith (3, LowerRoman, Period) [plain "third"]]
+          , testCase "no blank line still treats non-one markers as text" $ do
+              let starts = query (\b -> case b of
+                    OrderedList (n, _, _) _ -> [n]
+                    _ -> [])
+              mapM_ (\marker -> do
+                let parsed = markdown ("- Parent\n  " <> marker <> " third\n")
+                starts parsed @?= []
+                assertBool "marker is retained" $
+                  marker `T.isInfixOf` stringify parsed)
+                ["3.", "c.", "iii."]
+          , testCase "bare non-one marker after blank remains text" $ do
+              let parsed = markdown "- Parent\n\n  3.\n"
+              query (\b -> case b of
+                OrderedList (n, _, _) _ -> [n]
+                _ -> []) parsed @?= []
+              assertBool "bare marker retained" $
+                "3." `T.isInfixOf` stringify parsed
+          , "start-one compact sublist unchanged" =:
+              "- Parent\n  1. first\n" =?>
+              bulletList [plain "Parent" <>
+                orderedListWith (1, Decimal, Period) [plain "first"]]
+          , "top-level non-one unchanged" =:
+              "4. fourth\n" =?>
+              orderedListWith (4, Decimal, Period) [plain "fourth"]
+          , testCase "startnum disabled keeps existing nested restriction" $ do
+              let parsed = purely (readMarkdown def{readerExtensions =
+                    disableExtension Ext_startnum pandocExtensions})
+                    "- Parent\n\n  3. third\n"
+              query (\b -> case b of
+                OrderedList (n, _, _) _ -> [n]
+                _ -> []) parsed @?= []
+          , testCase "CommonMark paragraph interruption unchanged" $ do
+              let starts = query (\b -> case b of
+                    OrderedList (n, _, _) _ -> [n]
+                    _ -> [])
+                  commonmark = purely (readCommonMark def)
+              starts (commonmark "- Parent\n  3. third\n") @?= []
+              starts (commonmark "- Parent\n\n  3. third\n") @?= [3]
           ]
         , testGroup "entities"
           [ "character references" =:

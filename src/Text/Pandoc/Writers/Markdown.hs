@@ -939,6 +939,11 @@ blockListToMarkdown opts blocks = do
       fixBlocks (Plain ils : bs@(Div{}:_))
           | isEnabled Ext_fenced_divs opts =
            Para ils : fixBlocks bs
+      -- A non-one nested list needs a blank line after the preceding text.
+      fixBlocks (Plain ils : bs@(OrderedList (start, sty, _) _ : _))
+        | inlist, variant == Markdown, isEnabled Ext_startnum opts
+        , start /= 1, sty /= Example =
+           Para ils : fixBlocks bs
       fixBlocks (Plain ils : bs) | inlist =
            Plain ils : fixBlocks bs
       fixBlocks (Plain ils : bs) =
