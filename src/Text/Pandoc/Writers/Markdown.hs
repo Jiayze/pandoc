@@ -724,8 +724,10 @@ blockToMarkdown' opts t@(Table attr blkCapt specs thead tbody tfoot) = do
            report (BlockNotRendered t)
            return $ (literal "[TABLE]" $$ caption''') $$ blankline
 blockToMarkdown' opts (BulletList items) = do
-  contents <- inList $ mapM (bulletListItemToMarkdown opts) items
-  return $ (if isTightList items then vcat else vsep)
+  variant <- asks envVariant
+  let items' = separateOrderedSublists opts variant items
+  contents <- inList $ mapM (bulletListItemToMarkdown opts) items'
+  return $ (if isTightList items' then vcat else vsep)
                   contents <> blankline
 blockToMarkdown' opts (OrderedList (start,sty,delim) items) = do
   variant <- asks envVariant
@@ -743,9 +745,10 @@ blockToMarkdown' opts (OrderedList (start,sty,delim) items) = do
              | otherwise = DefaultDelim
   let attribs = (start', sty', delim')
   let markers  = orderedListMarkers attribs
+  let items' = separateOrderedSublists opts variant items
   contents <- inList $
-              zipWithM (orderedListItemToMarkdown opts) markers items
-  return $ (if isTightList items then vcat else vsep) contents <> blankline
+              zipWithM (orderedListItemToMarkdown opts) markers items'
+  return $ (if isTightList items' then vcat else vsep) contents <> blankline
 blockToMarkdown' opts (DefinitionList items) = do
   contents <- inList $ mapM (definitionListItemToMarkdown opts) items
   return $ mconcat contents <> blankline
@@ -818,6 +821,22 @@ figureToMarkdown opts attr@(ident, classes, kvs) capt body
       let captionBs = [Div ("",["caption"],[]) caption | not (null caption)]
       blockToMarkdown' opts (Div attr' (body <> captionBs))
 
+-- A non-one ordered marker cannot interrupt a paragraph in a sublist.
+-- If separation is needed, loosen the entire containing list so that
+-- its paragraphs and inter-item spacing agree when read back.
+separateOrderedSublists :: WriterOptions -> MarkdownVariant
+                        -> [[Block]] -> [[Block]]
+separateOrderedSublists opts variant items
+  | variant == Commonmark ||
+    (variant == Markdown && isEnabled Ext_startnum opts)
+  , any needsSeparation items = map (map plainToPara) items
+  | otherwise = items
+ where
+  needsSeparation (Plain _ : OrderedList (start, _, _) (_:_) : _)
+    | start /= 1 = True
+  needsSeparation (_ : bs) = needsSeparation bs
+  needsSeparation [] = False
+
 itemEndsWithTightList :: [Block] -> Bool
 itemEndsWithTightList bs =
   case bs of
@@ -882,11 +901,14 @@ definitionListItemToMarkdown :: PandocMonad m
                              -> MD m (Doc Text)
 definitionListItemToMarkdown opts (label, defs) = do
   labelText <- blockToMarkdown opts (Plain label)
-  defs' <- mapM (mapM (blockToMarkdown opts)) defs
+  variant <- asks envVariant
+  let separatedDefs = if isEnabled Ext_definition_lists opts
+                         then separateOrderedSublists opts variant defs
+                         else defs
+  defs' <- mapM (mapM (blockToMarkdown opts)) separatedDefs
   if isEnabled Ext_definition_lists opts
      then do
        let tabStop = writerTabStop opts
-       variant <- asks envVariant
        let leader  = case variant of
                         PlainText -> " "
                         _ -> ":"
@@ -897,7 +919,7 @@ definitionListItemToMarkdown opts (label, defs) = do
                               , n >= 2 -> n
                               | otherwise -> 2
        let sps = literal $ T.replicate (leadingChars - 1) " "
-       let isTight = case defs of
+       let isTight = case separatedDefs of
                         ((Plain _ : _): _) -> True
                         _                  -> False
        let contents = (if isTight then vcat else vsep) $ map
@@ -938,11 +960,6 @@ blockListToMarkdown opts blocks = do
            Plain ils : fixBlocks bs
       fixBlocks (Plain ils : bs@(Div{}:_))
           | isEnabled Ext_fenced_divs opts =
-           Para ils : fixBlocks bs
-      -- A non-one nested list needs a blank line after the preceding text.
-      fixBlocks (Plain ils : bs@(OrderedList (start, sty, _) _ : _))
-        | inlist, variant == Markdown, isEnabled Ext_startnum opts
-        , start /= 1, sty /= Example =
            Para ils : fixBlocks bs
       fixBlocks (Plain ils : bs) | inlist =
            Plain ils : fixBlocks bs

@@ -15,13 +15,11 @@ module Tests.Readers.Markdown (tests) where
 import Data.Text (Text, unpack)
 import qualified Data.Text as T
 import Test.Tasty
-import Test.Tasty.HUnit (HasCallStack, assertBool, testCase, (@?=))
+import Test.Tasty.HUnit (HasCallStack)
 import Tests.Helpers
 import Text.Pandoc
 import Text.Pandoc.Arbitrary ()
 import Text.Pandoc.Builder
-import Text.Pandoc.Shared (stringify)
-import Text.Pandoc.Walk (query)
 
 markdown :: Text -> Pandoc
 markdown = purely $ readMarkdown def { readerExtensions =
@@ -597,69 +595,86 @@ tests = [ testGroup "math groups"
               bulletList [ plain "a"
                          , plain "b"
                          , plain "c" <> bulletList [plain "d"] ]
-          ]
-        , testGroup "nested ordered lists after blank lines"
-          [ "decimal continuation" =:
+          , "non-one ordered sublist after a blank line" =:
               "- Parent\n\n  3. third\n" =?>
               bulletList [para "Parent" <>
                 orderedListWith (3, Decimal, Period) [plain "third"]]
-          , "alphabetic continuation" =:
+          , "alphabetic sublist after a blank line" =:
               "- Parent\n\n  c. third\n" =?>
               bulletList [para "Parent" <>
                 orderedListWith (3, LowerAlpha, Period) [plain "third"]]
-          , "roman continuation" =:
+          , "roman sublist after a blank line" =:
               "- Parent\n\n  iii. third\n" =?>
               bulletList [para "Parent" <>
                 orderedListWith (3, LowerRoman, Period) [plain "third"]]
-          , testCase "no blank line still treats non-one markers as text" $ do
-              let starts = query (\b -> case b of
-                    OrderedList (n, _, _) _ -> [n]
-                    _ -> [])
-              mapM_ (\marker -> do
-                let parsed = markdown ("- Parent\n  " <> marker <> " third\n")
-                starts parsed @?= []
-                assertBool "marker is retained" $
-                  marker `T.isInfixOf` stringify parsed)
-                ["3.", "c.", "iii."]
-          , testCase "bare non-one marker after blank remains text" $ do
-              let parsed = markdown "- Parent\n\n  3.\n"
-              query (\b -> case b of
-                OrderedList (n, _, _) _ -> [n]
-                _ -> []) parsed @?= []
-              assertBool "bare marker retained" $
-                "3." `T.isInfixOf` stringify parsed
-          , "Setext heading takes precedence over non-one marker" =:
-              "- Parent\n\n  3. Heading\n  ----------\n" =?>
-              bulletList [para "Parent" <>
-                headerWith ("heading",[],[]) 2 "3. Heading"]
-          , "pipe table takes precedence over non-one marker" =:
-              ("- Parent\n\n  3. Heading | Other\n" <>
-               "  -----------|------\n  value      | item\n") =?>
-              bulletList [para "Parent" <>
-                simpleTable [plain "3. Heading", plain "Other"]
-                  [[plain "value", plain "item"]]]
-          , "start-one compact sublist unchanged" =:
+          , "non-one ordered marker cannot interrupt a paragraph" =:
+              "- Parent\n  3. third\n" =?>
+              bulletList [plain ("Parent" <> softbreak <> "3. third")]
+          , "bare marker cannot interrupt a paragraph (#11735)" =:
+              "- Value ends with\n  2.\n" =?>
+              bulletList [plain ("Value ends with" <> softbreak <> "2.")]
+          , "start-one sublist can interrupt a paragraph" =:
               "- Parent\n  1. first\n" =?>
               bulletList [plain "Parent" <>
                 orderedListWith (1, Decimal, Period) [plain "first"]]
-          , "top-level non-one unchanged" =:
-              "4. fourth\n" =?>
-              orderedListWith (4, Decimal, Period) [plain "fourth"]
-          , testCase "startnum disabled keeps existing nested restriction" $ do
-              let parsed = purely (readMarkdown def{readerExtensions =
+          , "non-one ordered list as first block" =:
+              "- 3. third\n" =?>
+              bulletList [orderedListWith (3, Decimal, Period) [plain "third"]]
+          , "non-one ordered list in a nested quote" =:
+              "- > 3. third\n" =?>
+              bulletList [blockQuote $
+                orderedListWith (3, Decimal, Period) [plain "third"]]
+          , "empty non-one ordered sublist after a blank line" =:
+              "- Parent\n\n  3.\n" =?>
+              bulletList [para "Parent" <>
+                orderedListWith (3, Decimal, Period) [mempty]]
+          , "non-one ordered sublist after a heading" =:
+              "- Parent\n\n  3. Heading\n  ----------\n\n  4. fourth\n" =?>
+              bulletList [para "Parent" <>
+                headerWith ("heading",[],[]) 2 "3. Heading" <>
+                orderedListWith (4, Decimal, Period) [plain "fourth"]]
+          , "adjacent sublists with different styles" =:
+              "- Parent\n\n  3. third\n\n  c. item\n" =?>
+              bulletList [para "Parent" <>
+                orderedListWith (3, Decimal, Period) [plain "third"] <>
+                orderedListWith (3, LowerAlpha, Period) [plain "item"]]
+          , "non-one sublist after another list and an HTML comment" =:
+              "- 1.  first\n\n  <!-- -->\n\n  3.  third\n" =?>
+              bulletList [orderedListWith (1, Decimal, Period)
+                [plain "first"] <>
+                rawBlock "html" "<!-- -->" <>
+                orderedListWith (3, Decimal, Period) [plain "third"]]
+          , "content on a continuation line after a non-one marker" =:
+              "- Parent\n\n  3.\n     third\n" =?>
+              bulletList [para "Parent" <>
+                orderedListWith (3, Decimal, Period) [plain "third"]]
+          , "pipe table before a non-one ordered sublist" =:
+              ("- Parent\n\n  3. Heading | Other\n" <>
+               "  -----------|------\n  value      | item\n\n  4. fourth\n")
+              =?> bulletList [para "Parent" <>
+                simpleTable [plain "3. Heading", plain "Other"]
+                  [[plain "value", plain "item"]] <>
+                orderedListWith (4, Decimal, Period) [plain "fourth"]]
+          , "non-one marker inside inline code" =:
+              "- `a\n  3. b`\n" =?>
+              bulletList [plain (code "a 3. b")]
+          , "successive example lists" =:
+              "(@first) first\n\n- Parent\n\n  (@second) second\n" =?>
+              orderedListWith (1, Example, TwoParens) [plain "first"] <>
+              bulletList [para "Parent" <>
+                orderedListWith (2, Example, TwoParens) [plain "second"]]
+          , test (purely $ readMarkdown def{readerExtensions =
                     disableExtension Ext_startnum pandocExtensions})
-                    ("- Parent\n\n  3. third\n" :: Text)
-              query (\b -> case b of
-                OrderedList (n, _, _) _ -> [n]
-                _ -> []) parsed @?= []
-          , testCase "CommonMark paragraph interruption unchanged" $ do
-              let starts = query (\b -> case b of
-                    OrderedList (n, _, _) _ -> [n]
-                    _ -> [])
-                  commonmark :: Text -> Pandoc
-                  commonmark = purely (readCommonMark def)
-              starts (commonmark "- Parent\n  3. third\n") @?= []
-              starts (commonmark "- Parent\n\n  3. third\n") @?= [3]
+              "startnum disabled normalizes rather than rejects" $
+              ("- Parent\n\n  3. third\n" :: Text) =?>
+              bulletList [para "Parent" <>
+                orderedListWith (1, Decimal, Period) [plain "third"]]
+          , test (purely $ readMarkdown def{readerExtensions =
+                    enableExtension Ext_lists_without_preceding_blankline
+                      pandocExtensions})
+              "paragraph interruption in a list with the extension enabled" $
+              ("- Parent\n  3. third\n" :: Text) =?>
+              bulletList [plain ("Parent" <> softbreak <> "3. third")]
           ]
         , testGroup "entities"
           [ "character references" =:

@@ -2,9 +2,9 @@
 {-# OPTIONS_GHC -fno-warn-name-shadowing #-}
 module Tests.Writers.Markdown (tests) where
 
-import Data.Text (Text, pack, unpack)
+import Data.Text (unpack)
 import Test.Tasty
-import Test.Tasty.HUnit (HasCallStack, testCase, (@?=))
+import Test.Tasty.HUnit (HasCallStack)
 import Tests.Helpers
 import Text.Pandoc
 import Text.Pandoc.Arbitrary ()
@@ -17,28 +17,6 @@ defopts = def
 
 markdown :: (ToPandoc a) => a -> String
 markdown = unpack . purely (writeMarkdown defopts) . toPandoc
-
-markdownRoundtrip :: (ToPandoc a) => a -> Pandoc
-markdownRoundtrip =
-  purely (readMarkdown def{readerExtensions = pandocExtensions})
-    . pack . markdown
-
-htmlToMarkdown :: Text -> Text
-htmlToMarkdown = purely $ \input -> readHtml def input >>= writeMarkdown defopts
-
-htmlMarkdownRoundtrip :: Text -> Pandoc
-htmlMarkdownRoundtrip = purely $ \input -> do
-  parsed <- readMarkdown def{readerExtensions = pandocExtensions}
-                         (htmlToMarkdown input)
-  writeHtml5String def parsed >>= readHtml def
-
-continuedListHtml :: Text -> Text
-continuedListHtml start =
-  "<ol>\n<li>Sprawy<ol type=\"a\"><li>pierwszy</li>" <>
-  "<li>drugi</li></ol></li>\n" <>
-  "<li>Dalsze<ol type=\"a\"" <> start <> "><li>trzeci</li></ol></li>\n" <>
-  "</ol>\n<p>Top-level control</p>\n" <>
-  "<ol start=\"4\"><li>Top continuation</li></ol>\n"
 
 markdownWithOpts :: (ToPandoc a) => WriterOptions -> a -> String
 markdownWithOpts opts x = unpack . purely (writeMarkdown opts) $ toPandoc x
@@ -68,53 +46,27 @@ tests = [ "indented code after list"
              =: bulletList [ plain "foo" <> bulletList [ plain "bar" ],
                              plain "baz" ]
              =?> "- foo\n  - bar\n- baz\n"
-        , "blank before non-one nested list"
+        , "blank before a non-one ordered sublist"
              =: bulletList [plain "Parent" <>
-                    orderedListWith (3, Decimal, Period) [plain "third"]]
-             =?> "- Parent\n\n  3.  third\n"
-        , test markdownRoundtrip
-            "nested starts survive a loose-list roundtrip" $
-            bulletList
-              [ plain "First" <>
-                  orderedListWith (1, LowerAlpha, Period) [plain "first"]
-              , plain "Second" <>
-                  orderedListWith (3, LowerAlpha, Period) [plain "third"]
-              ] =?>
-            bulletList
-              [ para "First" <>
-                  orderedListWith (1, LowerAlpha, Period) [plain "first"]
-              , para "Second" <>
-                  orderedListWith (3, LowerAlpha, Period) [plain "third"]
-              ]
-        , test htmlMarkdownRoundtrip
-            "HTML roundtrip retains nested alphabetic start" $
-            continuedListHtml " start=\"3\"" =?>
-            orderedListWith (1, Decimal, DefaultDelim)
-              [ para "Sprawy" <>
-                  orderedListWith (1, LowerAlpha, DefaultDelim)
-                    [plain "pierwszy", plain "drugi"]
-              , para "Dalsze" <>
-                  orderedListWith (3, LowerAlpha, DefaultDelim) [plain "trzeci"]
-              ] <> para "Top-level control" <>
-              orderedListWith (4, Decimal, DefaultDelim)
-                [plain "Top continuation"]
-        , testCase "HTML roundtrip leaves start-one sublists tight" $ do
-            let input = continuedListHtml ""
-            htmlToMarkdown input @?=
-              ("1.  Sprawy\n    a.  pierwszy\n    b.  drugi\n" <>
-               "2.  Dalsze\n    a.  trzeci\n\nTop-level control\n\n" <>
-               "4.  Top continuation\n")
-            htmlMarkdownRoundtrip input @?= doc
-              (orderedListWith (1, Decimal, DefaultDelim)
-                [ plain "Sprawy" <>
-                    orderedListWith (1, LowerAlpha, DefaultDelim)
-                      [plain "pierwszy", plain "drugi"]
-                , plain "Dalsze" <>
-                    orderedListWith (1, LowerAlpha, DefaultDelim)
-                      [plain "trzeci"]
-                ] <> para "Top-level control" <>
-                orderedListWith (4, Decimal, DefaultDelim)
-                  [plain "Top continuation"])
+                   orderedListWith (3, Decimal, Period) [plain "third"],
+                   plain "Next"]
+             =?> "- Parent\n\n  3.  third\n\n- Next\n"
+        , "blank before non-one ordered sublist in a definition"
+             =: definitionList [("Term", [plain "Parent" <>
+                   orderedListWith (3, Decimal, Period) [plain "third"]])]
+             =?> "Term\n\n: Parent\n\n  3.  third"
+        , test (markdownWithOpts defopts{writerExtensions =
+                    disableExtension Ext_startnum pandocExtensions})
+             "no extra blank for a renumbered ordered sublist" $
+             bulletList [plain "Parent" <>
+                   orderedListWith (3, Decimal, Period) [plain "third"]]
+             =?> ("- Parent\n  1.  third\n" :: String)
+        , test (markdownWithOpts defopts{writerExtensions =
+                    disableExtension Ext_fancy_lists pandocExtensions})
+             "blank before a numeric marker from an example list" $
+             bulletList [plain "Parent" <>
+                   orderedListWith (3, Example, TwoParens) [plain "third"]]
+             =?> ("- Parent\n\n  3.  third" :: String)
         , "emph/strong with spaces (#10696)"
              =: emph (str "f" <> strong (space <> str "d" <> space)) <> str "l" =?>
              "*f **d*** l"

@@ -4693,12 +4693,10 @@ ordered list marker in place of a numeral:
 
 Note:  the '`#`' ordered list marker doesn't work with `commonmark`.
 
-Ordered sublists normally start with `1` or the equivalent
-(e.g., `i` or `a`). This helps avoid unintentional lists caused by
-things like parenthesized dates. With `startnum`, a non-one marker
-followed by content on the same line may start a sublist after a
-blank line separating it from a preceding paragraph. CommonMark
-restricts non-one starts when interrupting a paragraph.
+As with `commonmark`, ordered sublists may interrupt a paragraph
+only if they start with `1` or the equivalent (e.g., `i` or `a`).
+This helps avoid unintentional lists caused by things like
+parenthesized dates.
 
 ### Extension: `startnum` ###
 
