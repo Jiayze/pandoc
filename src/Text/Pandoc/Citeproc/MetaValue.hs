@@ -90,13 +90,16 @@ dateToMetaValue date =
         _ -> id) $
     case dps of
       (y:m:d:_)
+       | y == (-1) -> printf "0000-%02d-%02d" m d
        | y < -1     -> printf "%05d-%02d-%02d" (y+1) m d
        | otherwise  -> printf "%04d-%02d-%02d" y m d
       (y:m:[])
+       | y == (-1) -> printf "0000-%02d" m
        | y < -1     -> printf "%05d-%02d" (y+1) m
        | otherwise  -> printf "%04d-%02d" y m
       (y:[])
        | y == 0     -> printf "" -- used for open range
+       | y == (-1) -> printf "0000"
        | y < -1     -> printf "%05d" (y+1)
        | otherwise  -> printf "%04d" y
       _             -> mempty
