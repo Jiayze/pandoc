@@ -12,13 +12,18 @@ import Test.Tasty
 import Test.Tasty.HUnit
 import Tests.Writers.OOXML
 import Text.Pandoc
+import Text.Pandoc.Citeproc (processCitations)
+import qualified Text.Pandoc.UTF8 as UTF8
 import Text.XML.Light ( Element, QName(QName), findAttr, findElements
-                      , parseXMLDoc )
+                      , parseXMLDoc, strContent )
 
 wmlName :: String -> QName
 wmlName n = QName n
   (Just "http://schemas.openxmlformats.org/wordprocessingml/2006/main")
   (Just "w")
+
+paragraphText :: Element -> String
+paragraphText = concatMap strContent . findElements (wmlName "t")
 
 entryBytes :: String -> Archive -> IO BL.ByteString
 entryBytes path archive =
@@ -51,6 +56,31 @@ docxTest testName opts nativeFP goldenFP =
   else testCase testName $
        assertFailure $
        goldenFP ++ " is not in `test/docx/golden`"
+
+cslAlignmentTest :: Text -> TestTree
+cslAlignmentTest alignment = testCase (Text.unpack alignment) $ do
+  ieee <- UTF8.readFile "command/ieee.csl"
+  let alignAttr value = "second-field-align=\"" <> value <> "\""
+  Text.count (alignAttr "flush") ieee @?= 1
+  let style = Text.replace (alignAttr "flush") (alignAttr alignment) ieee
+      meta = Meta $ MF.fromList
+        [ ("csl", MetaString "12303.csl")
+        , ("references", MetaList [MetaMap $ MF.fromList
+            [ ("id", MetaString "k1")
+            , ("type", MetaString "book")
+            , ("title", MetaString "Example title")
+            ]])
+        ]
+      doc = Pandoc meta
+        [ Para [ Cite [Citation "k1" [] [] NormalCitation 0 0] [Str "[@k1]"] ] ]
+  cited <- runIOorExplode $ do
+    setVerbosity ERROR
+    insertMedia "12303.csl" Nothing (BL.fromStrict (UTF8.fromText style))
+    processCitations doc
+  xml <- documentXml def cited
+  let paras = map paragraphText (findElements (wmlName "p") xml)
+  assertBool ("Expected a tab after the bibliography label in " ++ show paras) $
+    any ("[1]\tExample" `isPrefixOf`) paras
 
 tests :: [TestTree]
 tests = [ testGroup "inlines"
@@ -128,6 +158,24 @@ tests = [ testGroup "inlines"
             def
             "docx/csl_bibliography.native"
             "docx/golden/csl_bibliography.docx"
+          , testCase "CSL display span spacing (#12303)" $ do
+              let left = Span ("", ["csl-left-margin"], [])
+                  right = Span ("", ["csl-right-inline"], [])
+              doc <- documentXml def $ Pandoc mempty
+                [ Para [left [Str "A1", Space], right [Str "affected"]]
+                , Para [left [Str "B2"], right [Str "no-trailing"]]
+                , Para [left [Str "C3", Space], Str "isolated"]
+                , Para [ left [Strong [Str "D4"], Space, Str "inner", Space]
+                       , right [Str "preserve-inner"], Space, Str "tail" ]
+                ]
+              map paragraphText (findElements (wmlName "p") doc)
+                @?= [ "A1\taffected"
+                    , "B2\tno-trailing"
+                    , "C3 isolated"
+                    , "D4 inner\tpreserve-inner tail"
+                    ]
+          , testGroup "CSL second-field-align (#12303)"
+              (map cslAlignmentTest ["flush", "margin"])
           , docxTest
             "lists continuing after interruption"
             def

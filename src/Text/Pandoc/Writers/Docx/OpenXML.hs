@@ -766,7 +766,17 @@ listItemToOpenXML opts numid bs = do
 
 -- | Convert a list of inline elements to OpenXML.
 inlinesToOpenXML :: PandocMonad m => WriterOptions -> [Inline] -> WS m [Content]
-inlinesToOpenXML opts lst = concat `fmap` mapM (inlineToOpenXML opts) (convertSpace lst)
+inlinesToOpenXML opts lst =
+  concat `fmap` mapM (inlineToOpenXML opts) (convertSpace (stripCslSpace lst))
+
+-- Citeproc ensures a trailing Space inside a leading csl-left-margin span
+-- followed by csl-right-inline, which the DOCX writer prefixes with a tab.
+stripCslSpace :: [Inline] -> [Inline]
+stripCslSpace (Span ("", ["csl-left-margin"], []) xs :
+               right@(Span ("", ["csl-right-inline"], []) _) : rest)
+  | Space : ys <- reverse xs =
+      Span ("", ["csl-left-margin"], []) (reverse ys) : right : rest
+stripCslSpace xs = xs
 
 withNumId :: (PandocMonad m) => Int -> WS m a -> WS m a
 withNumId numid = local $ \env -> env{ envListNumId = numid }
