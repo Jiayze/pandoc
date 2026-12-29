@@ -16,6 +16,9 @@ module Text.Pandoc.Writers.LaTeX.Util (
   , wrapDiv
   , hypertarget
   , labelFor
+  , markLabel
+  , headingAlias
+  , resolveHeadingLabels
   , getListingsLanguage
   , mbBraced
   , withExternalNotes
@@ -27,14 +30,16 @@ import Control.Applicative ((<|>))
 import Control.Monad (when)
 import Text.Pandoc.Class (PandocMonad, toLang)
 import Text.Pandoc.Options (WriterOptions(..), isEnabled)
-import Text.Pandoc.Writers.LaTeX.Types (LW, WriterState(..))
+import Text.Pandoc.Writers.LaTeX.Types (LW, WriterState(..), HeadingLabels(..))
 import Text.Pandoc.Writers.LaTeX.Lang (toBabel)
 import Text.Pandoc.Writers.LaTeX.Notes (notesToLaTeX)
 import Text.Pandoc.Highlighting (toListingsLanguage)
 import Text.DocLayout
 import Text.Pandoc.Definition
 import Text.Pandoc.ImageSize (showFl)
-import Control.Monad.State.Strict (gets, modify)
+import Control.Monad.State.Strict (State, evalState, gets, modify)
+import Data.Functor.Const (Const(..))
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
 import Text.Pandoc.Extensions (Extension(Ext_smart))
@@ -265,19 +270,74 @@ hypertarget :: PandocMonad m => Text -> LW m (Doc Text)
 hypertarget "" = return mempty
 hypertarget ident = do
   inHeading <- gets stInHeading
-  if inHeading
-     then do -- see #9209 (these cases should be rare)
-      ref <- literal <$> toLabel ident
-      return $ text "\\protect\\hypertarget" <> braces ref <> "{}"
-     else do
-      label <- labelFor ident
-      return $ text "\\protect\\phantomsection" <> label
+  headingLabels <- gets stHeadingLabels
+  let target ref = text "\\protect\\hypertarget" <> braces (literal ref) <> "{}"
+  case headingLabels of
+    CollectHeadingLabels refs -> do
+      ref <- toLabel ident
+      if ref `elem` refs
+         then return empty
+         else do
+           modify $ \st -> st{ stHeadingLabels =
+                                CollectHeadingLabels (ref : refs) }
+           return $ target ref
+    SuppressHeadingLabels -> return empty
+    NoHeadingLabels
+      | inHeading -> target <$> toLabel ident -- see #9209
+      | otherwise -> do
+        label <- labelFor ident
+        return $ text "\\protect\\phantomsection" <> label
 
 labelFor :: PandocMonad m => Text -> LW m (Doc Text)
 labelFor ""    = return empty
 labelFor ident = do
-  ref <- literal `fmap` toLabel ident
-  return $ text "\\label" <> braces ref
+  ref <- toLabel ident
+  return $ markLabel ref (labelCommand ref)
+
+labelCommand :: Text -> Doc Text
+labelCommand ref = text "\\label" <> braces (literal ref)
+
+-- Use DocLayout's link annotations to carry label names through template
+-- expansion. Plain rendering ignores the annotations. Raw TeX and code
+-- never acquire them, even when they contain a literal \label command.
+markLabel :: Text -> Doc Text -> Doc Text
+markLabel ref = Linked ("pandoc-label:" <> ref)
+
+headingAlias :: Text -> Doc Text
+headingAlias ref = Linked ("pandoc-alias:" <> ref) (labelCommand ref)
+
+-- Only labels in the expanded document count. Keep ordinary labels in
+-- either order, and the first remaining alias for each normalized name.
+resolveHeadingLabels :: Doc Text -> Doc Text
+resolveHeadingLabels doc = evalState (walkLabels keep emit doc) reserved
+ where
+  reserved = getConst $ walkLabels collect keep doc
+  keep _ d = pure d
+  collect ref _ = Const (Set.singleton ref)
+
+  emit :: Text -> Doc Text -> State (Set.Set Text) (Doc Text)
+  emit ref d = do
+    taken <- gets (Set.member ref)
+    if taken
+       then return empty
+       else modify (Set.insert ref) >> return d
+
+  walkLabels :: Applicative f
+             => (Text -> Doc Text -> f (Doc Text))
+             -> (Text -> Doc Text -> f (Doc Text))
+             -> Doc Text -> f (Doc Text)
+  walkLabels ordinary alias = go
+   where
+    go (Linked key d)
+      | Just ref <- T.stripPrefix "pandoc-label:" key = ordinary ref d
+      | Just ref <- T.stripPrefix "pandoc-alias:" key = alias ref d
+      | otherwise = Linked key <$> go d
+    go (Concat a b) = (<>) <$> go a <*> go b
+    go (Prefixed p d) = Prefixed p <$> go d
+    go (BeforeNonBlank d) = BeforeNonBlank <$> go d
+    go (Flush d) = Flush <$> go d
+    go (Styled style d) = Styled style <$> go d
+    go d = pure d
 
 -- Determine listings language from list of class attributes.
 getListingsLanguage :: [Text] -> Maybe Text

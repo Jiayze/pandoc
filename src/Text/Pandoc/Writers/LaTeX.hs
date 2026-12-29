@@ -41,7 +41,8 @@ import Data.Monoid (Any (..))
 import Data.Text (Text)
 import qualified Data.Text as T
 import Network.URI (unEscapeString)
-import Text.DocTemplates (Context(..), FromContext(lookupContext), Val(..))
+import Text.DocTemplates (Context(..), FromContext(lookupContext), Val(..),
+                          renderTemplate)
 import qualified Data.Map as M
 import qualified Data.HashMap.Strict.InsOrd as OM
 import Text.Collate.Lang (renderLang)
@@ -64,11 +65,13 @@ import Text.Pandoc.Writers.LaTeX.Table (tableToLaTeX)
 import Text.Pandoc.Writers.LaTeX.Citation (citationsToNatbib,
                                            citationsToBiblatex)
 import Text.Pandoc.Writers.LaTeX.Types (LW, WriterState (..), startingState,
-                                        PdfStandard (..))
+                                        PdfStandard (..), HeadingLabels (..))
 import Text.Pandoc.Writers.LaTeX.Lang (toBabel)
 import Text.Pandoc.Writers.LaTeX.Util (stringToLaTeX, StringContext(..),
                                        toLabel, inCmd, withExternalNotes,
                                        wrapDiv, hypertarget, labelFor,
+                                       markLabel, headingAlias,
+                                       resolveHeadingLabels,
                                        getListingsLanguage, mbBraced)
 import Text.Pandoc.Writers.Shared
 import qualified Data.Attoparsec.Text as A
@@ -328,7 +331,11 @@ pandocToLaTeX options (Pandoc meta blocks) = do
         $ defField "latex-dir-rtl"
            ((render Nothing <$> getField "dir" context) ==
                Just ("rtl" :: Text)) context
-  return $ renderWithTemplate options context' main
+  let output = case writerTemplate options of
+                 Nothing -> main
+                 Just tpl -> renderTemplate tpl context'
+  return $ render (wrapColumns options) $
+    if stHasHeadingAliases st then resolveHeadingLabels output else output
 
 -- Commas in title-meta need to be put in braces; see #10501
 escapeCommas :: Text -> Text
@@ -543,7 +550,11 @@ blockToLaTeX (CodeBlock (identifier,classes,keyvalAttr) str) = do
                 | null params = empty
                 | otherwise   = brackets $ hcat (intersperse ", "
                       (map literal params))
-        return $ flush ("\\begin{lstlisting}" <> printParams $$ literal str $$
+            -- Listings emits its own label instead of using labelFor.
+            paramsDoc
+              | T.null ref = printParams
+              | otherwise = markLabel ref printParams
+        return $ flush ("\\begin{lstlisting}" <> paramsDoc $$ literal str $$
                  "\\end{lstlisting}") $$ cr
   let highlightedCodeBlock =
         case highlight (writerSyntaxMap opts)
@@ -665,9 +676,13 @@ blockToLaTeX HorizontalRule =
             return
   "\\begin{center}\\rule{0.5\\linewidth}{0.5pt}\\end{center}"
 blockToLaTeX (Header level (id',classes,_) lst) = do
+  oldInHeading <- gets stInHeading
   modify $ \s -> s{stInHeading = True}
-  hdr <- sectionHeader classes id' level lst
-  modify $ \s -> s{stInHeading = False}
+  command <- gets (`sectionCommand` level)
+  hdr <- case command of
+           Nothing -> inlineListToLaTeX lst
+           Just cmd -> sectionHeader classes id' cmd lst
+  modify $ \s -> s{stInHeading = oldInHeading}
   return hdr
 blockToLaTeX (Table attr blkCapt specs thead tbodies tfoot) =
   tableToLaTeX inlineListToLaTeX blockListToLaTeX
@@ -794,66 +809,91 @@ defListItemToLaTeX (term, defs) = do
      _                       ->
        "\\item" <> brackets term'' $$ def'
 
+-- A heading without a section command is plain text and has no label.
+sectionCommand :: WriterState -> Int -> Maybe String
+sectionCommand st level = case level' of
+  -1 -> Just "part"
+  0  -> Just "chapter"
+  1  -> Just "section"
+  2  -> Just "subsection"
+  3  -> Just "subsubsection"
+  4  -> Just "paragraph"
+  5  -> Just "subparagraph"
+  _  -> Nothing
+ where
+  division = case writerTopLevelDivision (stOptions st) of
+    TopLevelDefault | stHasChapters st -> TopLevelChapter
+    x -> x
+  level'
+    | stBeamer st && division `elem` [TopLevelPart, TopLevelChapter] =
+        if level == 1 then -1 else level - 1 -- Beamer has no chapters
+    | otherwise = case division of
+        TopLevelPart    -> level - 2
+        TopLevelChapter -> level - 1
+        TopLevelSection -> level
+        TopLevelDefault -> level
+
 -- | Craft the section header, inserting the section reference, if supplied.
 sectionHeader :: PandocMonad m
               => [Text]  -- classes
               -> Text
-              -> Int
+              -> String
               -> [Inline]
               -> LW m (Doc Text)
-sectionHeader classes ident level lst = do
+sectionHeader classes ident sectionType lst = do
   let unnumbered = "unnumbered" `elem` classes
   let unlisted = "unlisted" `elem` classes
+  beamer <- gets stBeamer
+  oldHeadingLabels <- gets stHeadingLabels
+  modify $ \st -> st{ stHeadingLabels =
+    if beamer
+       then NoHeadingLabels
+       else CollectHeadingLabels [] }
   txt <- inlineListToLaTeX lst
+  -- Only the primary render supplies aliases, not optional or TOC text.
+  headingLabels <- gets $ \st ->
+    case stHeadingLabels st of
+      CollectHeadingLabels refs -> reverse refs
+      _ -> []
+  unless beamer $
+    modify $ \st -> st{ stHeadingLabels = SuppressHeadingLabels }
   plain <- stringToLaTeX TextString $ stringifyInlines lst
-  let removeInvalidInline (Note _)             = []
-      removeInvalidInline (Span (id', _, _) _) | not (T.null id') = []
-      removeInvalidInline Image{}            = []
-      removeInvalidInline x                    = [x]
-  let lstNoNotes = foldr (mappend . (\x -> walkM removeInvalidInline x)) mempty lst
+  let removeNotesAndImages (Note _) = []
+      removeNotesAndImages Image{}  = []
+      removeNotesAndImages x        = [x]
+  let removeInvalidInline (Span (id', _, _) _) | not (T.null id') = []
+      removeInvalidInline x = removeNotesAndImages x
+  let lstNoNotes = foldMap (walkM removeInvalidInline) lst
   -- footnotes in sections don't work (except for starred variants)
   -- unless you specify an optional argument:
   -- \section[mysec]{mysec\footnote{blah}}
-  optional <- if unnumbered || lstNoNotes == lst || null lstNoNotes
-                 then return empty
-                 else
-                   brackets <$> inlineListToLaTeX lstNoNotes
-  let contents = if render Nothing txt == plain
-                    then braces txt
-                    else braces (text "\\texorpdfstring"
-                         <> braces txt
-                         <> braces (literal plain))
-  book <- gets stHasChapters
-  opts <- gets stOptions
-  let topLevelDivision = if book && writerTopLevelDivision opts == TopLevelDefault
-                         then TopLevelChapter
-                         else writerTopLevelDivision opts
-  beamer <- gets stBeamer
-  let level' = if beamer &&
-                  topLevelDivision `elem` [TopLevelPart, TopLevelChapter]
-               -- beamer has parts but no chapters
-               then if level == 1 then -1 else level - 1
-               else case topLevelDivision of
-                      TopLevelPart    -> level - 2
-                      TopLevelChapter -> level - 1
-                      TopLevelSection -> level
-                      TopLevelDefault -> level
-  let sectionType = case level' of
-                          -1 -> "part"
-                          0  -> "chapter"
-                          1  -> "section"
-                          2  -> "subsection"
-                          3  -> "subsubsection"
-                          4  -> "paragraph"
-                          5  -> "subparagraph"
-                          _  -> ""
+  let titleArg t
+        | render Nothing t == plain = braces t
+        | otherwise = braces $ text "\\texorpdfstring" <> braces t <>
+                               braces (literal plain)
+      shortTitle
+        | unnumbered = return empty
+        | lstNoNotes /= lst && not (null lstNoNotes) =
+            brackets <$> inlineListToLaTeX lstNoNotes
+        | null headingLabels = return empty
+        -- Keep named targets out of moving arguments.  Hyperref takes
+        -- its bookmark from the optional title, so retain the PDF text.
+        | otherwise = brackets . titleArg <$> inlineListToLaTeX
+                        (walk (concatMap removeNotesAndImages) lst)
+  optional <- shortTitle
+  let contents = titleArg txt
   inQuote <- gets stInQuote
   let prefix = if inQuote
                   then text "\\mbox{}%"
                   -- needed for \paragraph, \subparagraph in quote environment
                   -- see http://tex.stackexchange.com/questions/169830/
                   else empty
+  -- Labels must not appear in a moving argument (#9209, #12294).
+  -- Aliases use the destination established by the section command.
   lab <- labelFor ident
+  unless (null headingLabels) $
+    modify $ \st -> st{ stHasHeadingAliases = True }
+  let aliasLabels = foldMap headingAlias headingLabels
   let star = if unnumbered then text "*" else empty
   let title = star <> optional <> contents
   tocEntry <- if unnumbered && not unlisted
@@ -864,11 +904,10 @@ sectionHeader classes ident level lst = do
                             braces (text sectionType) <>
                             braces txtNoLinksNoNotes
                  else pure empty
-  return $ if level' > 5
-              then txt
-              else prefix
-                   $$ text ('\\':sectionType) <> title <> lab
-                   $$ tocEntry
+  modify $ \st -> st{ stHeadingLabels = oldHeadingLabels }
+  return $ prefix
+           $$ text ('\\':sectionType) <> title <> lab <> aliasLabels
+           $$ tocEntry
 
 -- | Convert list of inline elements to LaTeX.
 inlineListToLaTeX :: PandocMonad m
@@ -1226,8 +1265,11 @@ inlineToLaTeX (Note contents) = do
   setEmptyLine False
   modify (\s -> s{stInNote = True })
   numNotesBefore <- gets (length . stNotes)
+  oldHeadingLabels <- gets stHeadingLabels
+  modify $ \st -> st{ stHeadingLabels = NoHeadingLabels }
   contents' <- withExternalNotes $ blockListToLaTeX contents
-  modify (\s -> s {stInNote = False })
+  modify (\s -> s { stInNote = False
+                   , stHeadingLabels = oldHeadingLabels })
   let optnl = case reverse contents of
                    (CodeBlock _ _ : _) -> cr
                    _                   -> empty

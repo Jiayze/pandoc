@@ -1,6 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Tests.Writers.LaTeX (tests) where
 
+import Control.Monad.Identity (runIdentity)
 import Data.Text (pack, unpack)
 import Test.Tasty
 import Test.Tasty.HUnit (HasCallStack)
@@ -57,7 +58,74 @@ tests = [ testGroup "code blocks"
             "\\(\\sigma|_{\\{x\\}}\\)"
           ]
         , testGroup "headers"
-          [ "unnumbered header" =:
+          [ test (latexWithOpts def{ writerWrapText = WrapNone
+                                    , writerCiteMethod = Natbib })
+              "heading citation aliases" $
+              headerWith ("heading",[],[]) 1
+                (cite [Citation "ref" [Span ("pre",[],[]) [Str "pre"]]
+                      [Span ("post",[],[]) [Str "post"]] NormalCitation 0 0]
+                      (str "citation")) <> para (str "Body") =?>
+            ("\\section[{\\texorpdfstring{\\citep[{pre}][{post}]{ref}}"
+            <> "{citation}}]{\\texorpdfstring{"
+            <> "\\citep[\\protect\\hypertarget{pre}{}{pre}]"
+            <> "[\\protect\\hypertarget{post}{}{post}]{ref}}"
+            <> "{citation}}\\label{heading}\\label{pre}\\label{post}\n\nBody\n"
+             :: String)
+          , test (latexWithOpts def{ writerWrapText = WrapNone })
+              "normalized heading aliases are unique" $
+              headerWith ("aux20b",[],[]) 1
+                (spanWith ("a b",[],[]) (str "A") <> space
+                 <> spanWith ("a/b",[],[]) (str "B") <> space
+                 <> spanWith ("aux2fb",[],[]) (str "C")) =?>
+            ("\\section[ ]{\\texorpdfstring{"
+            <> "\\protect\\hypertarget{aux20b}{}{A} "
+            <> "\\protect\\hypertarget{aux2fb}{}{B} {C}}{A B C}}"
+            <> "\\label{aux20b}\\label{aux2fb}\n" :: String)
+          , let template = runIdentity $ compileTemplate []
+                             "$include-before$\n$body$"
+                opts = def{ writerWrapText = WrapNone
+                          , writerTemplate = Just (either error id template) }
+                before = headerWith ("ux3b1",[],[]) 6 (str "Deep")
+                body = headerWith ("heading",[],[]) 1
+                         (text "One " <> spanWith ("α",[],[]) (str "two")
+                          <> text " three")
+                       <> para (text "See " <> link "#α" "" (str "two")
+                                <> str ".")
+            in test (latexWithOpts opts) "metadata heading in a book" $
+               setMeta "documentclass" (str "book")
+                 (setMeta "include-before" before (doc body)) =?>
+               ("Deep\n\\chapter[One three]{\\texorpdfstring{One "
+                <> "\\protect\\hypertarget{ux3b1}{}{two} three}{One two three}}"
+                <> "\\label{heading}\\label{ux3b1}\n\n"
+                <> "See \\hyperref[ux3b1]{two}." :: String)
+          , let template = runIdentity $ compileTemplate []
+                             "$body$$if(show)$\n$unused$$endif$"
+                opts = def{ writerWrapText = WrapNone
+                          , writerTemplate = Just (either error id template) }
+                body = doc $ headerWith ("heading",[],[]) 1
+                         (text "One " <> spanWith ("α",[],[]) (str "two")
+                          <> text " three")
+                       <> para (text "See " <> link "#α" "" (str "two")
+                                <> str ".")
+                unused = setMeta "unused"
+                           (spanWith ("ux3b1",[],[]) (str "unused")) body
+                other = setMeta "unused" (headerWith ("hidden",[],[]) 1
+                          (spanWith ("ux3b1",[],[]) (str "anchor"))) body
+                heading = "\\section[One three]{\\texorpdfstring{One "
+                       <> "\\protect\\hypertarget{ux3b1}{}{two} three}"
+                       <> "{One two three}}\\label{heading}"
+                see = "\n\nSee \\hyperref[ux3b1]{two}."
+                expected = heading <> "\\label{ux3b1}" <> see
+                check = test (latexWithOpts opts)
+            in testGroup "labels after template expansion"
+              [ check "unused span" $ unused =?> (expected :: String)
+              , check "unused heading" $ other =?> (expected :: String)
+              , check "ordinary label after the body" $
+                  setMeta "show" True unused =?>
+                  (heading <> see <> "\\protect\\phantomsection"
+                   <> "\\label{ux3b1}{unused}" :: String)
+              ]
+          , "unnumbered header" =:
             headerWith ("foo",["unnumbered"],[]) 1
               (text "Header 1" <> note (plain $ text "note")) =?>
             "\\section*{\\texorpdfstring{Header 1\\footnote{note}}{Header 1}}\\label{foo}\n\\addcontentsline{toc}{section}{Header 1}\n"
