@@ -2,9 +2,9 @@
 module Tests.Writers.LaTeX (tests) where
 
 import Control.Monad.Identity (runIdentity)
-import Data.Text (pack, unpack)
+import Data.Text (count, isInfixOf, pack, unpack)
 import Test.Tasty
-import Test.Tasty.HUnit (HasCallStack)
+import Test.Tasty.HUnit (HasCallStack, assertBool, assertEqual, testCase)
 import Tests.Helpers
 import Text.Pandoc
 import Text.Pandoc.Arbitrary ()
@@ -124,6 +124,46 @@ tests = [ testGroup "code blocks"
                   setMeta "show" True unused =?>
                   (heading <> see <> "\\protect\\phantomsection"
                    <> "\\label{ux3b1}{unused}" :: String)
+              ]
+          , let renderWith template input =
+                  let compiled = runIdentity $ compileTemplate [] template
+                      opts = def{ writerWrapText = WrapNone
+                                , writerTemplate = Just
+                                    (either error id compiled) }
+                  in pack $ latexWithOpts opts input
+                body = headerWith ("h",["unnumbered","unlisted"],[]) 1
+                         (spanWith ("\x03b1",[],[]) (str "x"))
+                       <> para (link "#ux3b1" "" (str "Existing"))
+                ordinary = para (spanWith ("ux3b1",[],[]) (str "Existing"))
+                withOrdinary = setMeta "include-before" ordinary (doc body)
+                headingTarget = "\\protect\\hypertarget{ux3b1}{}{x}"
+                ordinaryLabel = "\\protect\\phantomsection"
+                             <> "\\label{ux3b1}{Existing}"
+                check template = do
+                  let output = renderWith template withOrdinary
+                  assertEqual "one normalized label" 1
+                    (count "\\label{ux3b1}" output)
+                  assertBool "ordinary label retained"
+                    (ordinaryLabel `isInfixOf` output)
+                  assertBool "heading named target retained"
+                    (headingTarget `isInfixOf` output)
+                  assertBool "link retained"
+                    ("\\hyperref[ux3b1]{Existing}" `isInfixOf` output)
+            in testGroup "labels in aligned template blocks"
+              [ testCase "aligned ordinary label" $
+                  check "$include-before/left 100$\n$body$"
+              , testCase "aligned heading alias" $
+                  check "$include-before$\n$body/left 100$"
+              , testCase "aligned heading without ordinary label" $ do
+                  let output = renderWith "$body/left 100$" (doc body)
+                  assertEqual "one heading alias" 1
+                    (count "\\label{ux3b1}" output)
+                  assertBool "alias points to heading"
+                    ("\\label{h}\\label{ux3b1}" `isInfixOf` output)
+                  assertBool "heading named target retained"
+                    (headingTarget `isInfixOf` output)
+                  assertBool "link retained"
+                    ("\\hyperref[ux3b1]{Existing}" `isInfixOf` output)
               ]
           , "unnumbered header" =:
             headerWith ("foo",["unnumbered"],[]) 1
