@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings   #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 {- |
    Module      : Text.Pandoc.Writers.LaTeX.Util
    Copyright   : Copyright (C) 2006-2024 John MacFarlane
@@ -37,8 +38,10 @@ import Text.Pandoc.Highlighting (toListingsLanguage)
 import Text.DocLayout
 import Text.Pandoc.Definition
 import Text.Pandoc.ImageSize (showFl)
-import Control.Monad.State.Strict (State, evalState, gets, modify)
-import Data.Functor.Const (Const(..))
+import Control.Monad.State.Strict
+  (State, StateT, evalState, evalStateT, execState, get, gets, lift, modify, put)
+import Data.Data (Data, Typeable, cast, gmapM, showConstr, toConstr)
+import Data.Maybe (fromMaybe)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -311,33 +314,78 @@ headingAlias ref = Linked ("pandoc-alias:" <> ref) (labelCommand ref)
 resolveHeadingLabels :: Doc Text -> Doc Text
 resolveHeadingLabels doc = evalState (walkLabels keep emit doc) reserved
  where
-  reserved = getConst $ walkLabels collect keep doc
-  keep _ d = pure d
-  collect ref _ = Const (Set.singleton ref)
+  reserved :: Set.Set Text
+  reserved = execState (walkLabels collect keep doc) Set.empty
 
-  emit :: Text -> Doc Text -> State (Set.Set Text) (Doc Text)
-  emit ref d = do
+  keep :: Text -> State (Set.Set Text) Bool
+  keep _ = return True
+
+  collect :: Text -> State (Set.Set Text) Bool
+  collect ref = modify (Set.insert ref) >> return True
+
+  emit :: Text -> State (Set.Set Text) Bool
+  emit ref = do
     taken <- gets (Set.member ref)
     if taken
-       then return empty
-       else modify (Set.insert ref) >> return d
+       then return False
+       else modify (Set.insert ref) >> return True
 
-  walkLabels :: Applicative f
-             => (Text -> Doc Text -> f (Doc Text))
-             -> (Text -> Doc Text -> f (Doc Text))
-             -> Doc Text -> f (Doc Text)
+  walkLabels :: forall m. Monad m
+             => (Text -> m Bool)
+             -> (Text -> m Bool)
+             -> Doc Text -> m (Doc Text)
   walkLabels ordinary alias = go
    where
+    go :: Doc Text -> m (Doc Text)
     go (Linked key d)
-      | Just ref <- T.stripPrefix "pandoc-label:" key = ordinary ref d
-      | Just ref <- T.stripPrefix "pandoc-alias:" key = alias ref d
+      | Just ref <- T.stripPrefix "pandoc-label:" key = do
+          keepIt <- ordinary ref
+          return $ if keepIt then d else empty
+      | Just ref <- T.stripPrefix "pandoc-alias:" key = do
+          keepIt <- alias ref
+          return $ if keepIt then d else empty
       | otherwise = Linked key <$> go d
     go (Concat a b) = (<>) <$> go a <*> go b
     go (Prefixed p d) = Prefixed p <$> go d
     go (BeforeNonBlank d) = BeforeNonBlank <$> go d
     go (Flush d) = Flush <$> go d
     go (Styled style d) = Styled style <$> go d
-    go d = pure d
+    go (Block w ls) = Block w <$> mapM walkAttributed ls
+    go (CookedText _ a) = do
+      a' <- walkAttributed a
+      return $ CookedText (realLength a') a'
+    go d = return d
+
+    -- Aligned template blocks (/left, /center, /right) pre-render inner docs
+    -- into Attributed runs whose internal Attr nodes still carry Link labels.
+    walkAttributed :: Attributed Text -> m (Attributed Text)
+    walkAttributed = goData
+     where
+      goData :: Data d => d -> m d
+      goData x
+        | showConstr (toConstr x) == "Attr" =
+            evalStateT (gmapM stepAttr x) Nothing
+        | otherwise = gmapM goData x
+
+      stepAttr :: Typeable d => d -> StateT (Maybe Text) m d
+      stepAttr field
+        | Just (ml :: Maybe Text) <- cast field = do
+            put ml
+            return field
+        | Just (_ :: Text) <- cast field = do
+            ml <- get
+            keepIt <- case ml of
+              Just key
+                | Just ref <- T.stripPrefix "pandoc-label:" key ->
+                    lift $ ordinary ref
+                | Just ref <- T.stripPrefix "pandoc-alias:" key ->
+                    lift $ alias ref
+              _ -> return True
+            return $
+              if keepIt
+                 then field
+                 else fromMaybe field (cast ("" :: Text))
+        | otherwise = return field
 
 -- Determine listings language from list of class attributes.
 getListingsLanguage :: [Text] -> Maybe Text
