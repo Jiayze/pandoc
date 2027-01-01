@@ -1,6 +1,7 @@
 module Text.Pandoc.Writers.LaTeX.Types
   ( LW
   , WriterState (..)
+  , HeadingLabels (..)
   , startingState
   , PdfStandard (..)
   ) where
@@ -18,6 +19,10 @@ import Citeproc.Types (Lang)
 -- instance of PandocMonad.
 type LW m = StateT WriterState m
 
+data HeadingLabels = NoHeadingLabels
+                   | CollectHeadingLabels [Text]
+                   | SuppressHeadingLabels
+
 data WriterState =
   WriterState
   { stInNote        :: Bool          -- ^ true if we're in a note
@@ -26,6 +31,8 @@ data WriterState =
                                      --   we need to store footnotes
   , stInMinipage    :: Bool          -- ^ true if in minipage
   , stInHeading     :: Bool          -- ^ true if in a section heading
+  , stHeadingLabels :: HeadingLabels
+  , stHasHeadingAliases :: Bool
   , stInItem        :: Bool          -- ^ true if in \item[..]
   , stInFigure      :: Bool          -- ^ true if in figure environment
   , stInCite        :: Bool          -- ^ true if in a Cite
@@ -72,6 +79,8 @@ startingState options =
   , stInQuote = False
   , stExternalNotes = False
   , stInHeading = False
+  , stHeadingLabels = NoHeadingLabels
+  , stHasHeadingAliases = False
   , stInMinipage = False
   , stInItem = False
   , stInFigure = False

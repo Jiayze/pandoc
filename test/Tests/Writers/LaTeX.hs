@@ -1,9 +1,10 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Tests.Writers.LaTeX (tests) where
 
-import Data.Text (pack, unpack)
+import Control.Monad.Identity (runIdentity)
+import Data.Text (count, isInfixOf, pack, unpack)
 import Test.Tasty
-import Test.Tasty.HUnit (HasCallStack)
+import Test.Tasty.HUnit (HasCallStack, assertBool, assertEqual, testCase)
 import Tests.Helpers
 import Text.Pandoc
 import Text.Pandoc.Arbitrary ()
@@ -57,7 +58,114 @@ tests = [ testGroup "code blocks"
             "\\(\\sigma|_{\\{x\\}}\\)"
           ]
         , testGroup "headers"
-          [ "unnumbered header" =:
+          [ test (latexWithOpts def{ writerWrapText = WrapNone
+                                    , writerCiteMethod = Natbib })
+              "heading citation aliases" $
+              headerWith ("heading",[],[]) 1
+                (cite [Citation "ref" [Span ("pre",[],[]) [Str "pre"]]
+                      [Span ("post",[],[]) [Str "post"]] NormalCitation 0 0]
+                      (str "citation")) <> para (str "Body") =?>
+            ("\\section[{\\texorpdfstring{\\citep[{pre}][{post}]{ref}}"
+            <> "{citation}}]{\\texorpdfstring{"
+            <> "\\citep[\\protect\\hypertarget{pre}{}{pre}]"
+            <> "[\\protect\\hypertarget{post}{}{post}]{ref}}"
+            <> "{citation}}\\label{heading}\\label{pre}\\label{post}\n\nBody\n"
+             :: String)
+          , test (latexWithOpts def{ writerWrapText = WrapNone })
+              "normalized heading aliases are unique" $
+              headerWith ("aux20b",[],[]) 1
+                (spanWith ("a b",[],[]) (str "A") <> space
+                 <> spanWith ("a/b",[],[]) (str "B") <> space
+                 <> spanWith ("aux2fb",[],[]) (str "C")) =?>
+            ("\\section[ ]{\\texorpdfstring{"
+            <> "\\protect\\hypertarget{aux20b}{}{A} "
+            <> "\\protect\\hypertarget{aux2fb}{}{B} {C}}{A B C}}"
+            <> "\\label{aux20b}\\label{aux2fb}\n" :: String)
+          , let template = runIdentity $ compileTemplate []
+                             "$include-before$\n$body$"
+                opts = def{ writerWrapText = WrapNone
+                          , writerTemplate = Just (either error id template) }
+                before = headerWith ("ux3b1",[],[]) 6 (str "Deep")
+                body = headerWith ("heading",[],[]) 1
+                         (text "One " <> spanWith ("α",[],[]) (str "two")
+                          <> text " three")
+                       <> para (text "See " <> link "#α" "" (str "two")
+                                <> str ".")
+            in test (latexWithOpts opts) "metadata heading in a book" $
+               setMeta "documentclass" (str "book")
+                 (setMeta "include-before" before (doc body)) =?>
+               ("Deep\n\\chapter[One three]{\\texorpdfstring{One "
+                <> "\\protect\\hypertarget{ux3b1}{}{two} three}{One two three}}"
+                <> "\\label{heading}\\label{ux3b1}\n\n"
+                <> "See \\hyperref[ux3b1]{two}." :: String)
+          , let template = runIdentity $ compileTemplate []
+                             "$body$$if(show)$\n$unused$$endif$"
+                opts = def{ writerWrapText = WrapNone
+                          , writerTemplate = Just (either error id template) }
+                body = doc $ headerWith ("heading",[],[]) 1
+                         (text "One " <> spanWith ("α",[],[]) (str "two")
+                          <> text " three")
+                       <> para (text "See " <> link "#α" "" (str "two")
+                                <> str ".")
+                unused = setMeta "unused"
+                           (spanWith ("ux3b1",[],[]) (str "unused")) body
+                other = setMeta "unused" (headerWith ("hidden",[],[]) 1
+                          (spanWith ("ux3b1",[],[]) (str "anchor"))) body
+                heading = "\\section[One three]{\\texorpdfstring{One "
+                       <> "\\protect\\hypertarget{ux3b1}{}{two} three}"
+                       <> "{One two three}}\\label{heading}"
+                see = "\n\nSee \\hyperref[ux3b1]{two}."
+                expected = heading <> "\\label{ux3b1}" <> see
+                check = test (latexWithOpts opts)
+            in testGroup "labels after template expansion"
+              [ check "unused span" $ unused =?> (expected :: String)
+              , check "unused heading" $ other =?> (expected :: String)
+              , check "ordinary label after the body" $
+                  setMeta "show" True unused =?>
+                  (heading <> see <> "\\protect\\phantomsection"
+                   <> "\\label{ux3b1}{unused}" :: String)
+              ]
+          , let renderWith template input =
+                  let compiled = runIdentity $ compileTemplate [] template
+                      opts = def{ writerWrapText = WrapNone
+                                , writerTemplate = Just
+                                    (either error id compiled) }
+                  in pack $ latexWithOpts opts input
+                body = headerWith ("h",["unnumbered","unlisted"],[]) 1
+                         (spanWith ("\x03b1",[],[]) (str "x"))
+                       <> para (link "#ux3b1" "" (str "Existing"))
+                ordinary = para (spanWith ("ux3b1",[],[]) (str "Existing"))
+                withOrdinary = setMeta "include-before" ordinary (doc body)
+                headingTarget = "\\protect\\hypertarget{ux3b1}{}{x}"
+                ordinaryLabel = "\\protect\\phantomsection"
+                             <> "\\label{ux3b1}{Existing}"
+                check template = do
+                  let output = renderWith template withOrdinary
+                  assertEqual "one normalized label" 1
+                    (count "\\label{ux3b1}" output)
+                  assertBool "ordinary label retained"
+                    (ordinaryLabel `isInfixOf` output)
+                  assertBool "heading named target retained"
+                    (headingTarget `isInfixOf` output)
+                  assertBool "link retained"
+                    ("\\hyperref[ux3b1]{Existing}" `isInfixOf` output)
+            in testGroup "labels in aligned template blocks"
+              [ testCase "aligned ordinary label" $
+                  check "$include-before/left 100$\n$body$"
+              , testCase "aligned heading alias" $
+                  check "$include-before$\n$body/left 100$"
+              , testCase "aligned heading without ordinary label" $ do
+                  let output = renderWith "$body/left 100$" (doc body)
+                  assertEqual "one heading alias" 1
+                    (count "\\label{ux3b1}" output)
+                  assertBool "alias points to heading"
+                    ("\\label{h}\\label{ux3b1}" `isInfixOf` output)
+                  assertBool "heading named target retained"
+                    (headingTarget `isInfixOf` output)
+                  assertBool "link retained"
+                    ("\\hyperref[ux3b1]{Existing}" `isInfixOf` output)
+              ]
+          , "unnumbered header" =:
             headerWith ("foo",["unnumbered"],[]) 1
               (text "Header 1" <> note (plain $ text "note")) =?>
             "\\section*{\\texorpdfstring{Header 1\\footnote{note}}{Header 1}}\\label{foo}\n\\addcontentsline{toc}{section}{Header 1}\n"
